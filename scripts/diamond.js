@@ -143,6 +143,8 @@ async function deployDiamond({
 async function deploy({
   diamondName,
   initDiamond,
+  initDiamondLibraries = {},
+  initFunctionName = "init",
   facets,
   owner,
   args = [],
@@ -175,7 +177,9 @@ async function deploy({
   if (typeof initDiamond === "string") {
     const initDiamondName = initDiamond;
     if (verbose) console.log(`Deploying ${initDiamondName}`);
-    initDiamond = await ethers.getContractFactory(initDiamond);
+    initDiamond = await ethers.getContractFactory(initDiamond, {
+      libraries: initDiamondLibraries
+    });
     initDiamond = await initDiamond.deploy();
     await initDiamond.deployed();
     result = await initDiamond.deployTransaction.wait();
@@ -187,7 +191,7 @@ async function deploy({
   }
 
   if (verbose) console.log("Encoding diamondCut init function call");
-  const functionCall = initDiamond.interface.encodeFunctionData("init", args);
+  const functionCall = initDiamond.interface.encodeFunctionData(initFunctionName, args);
 
   if (verbose) console.log(`Deploying ${diamondName}`);
 
@@ -422,9 +426,10 @@ async function deployFacetsAndLibraries({
   libraryLinks,
   account,
   verify = false,
-  verbose = true
+  verbose = true,
+  // Optional out-parameter: receives each deployed library keyed by its fully qualified name.
+  deployedLibraries = {}
 }) {
-  const deployedLibraries = {};
   const deployedFacets = {};
 
   // Helper function to deploy a contract
@@ -488,6 +493,8 @@ async function upgradeWithDeployedFacets({
   facetAddresses = [],
   selectorsToRemove = [],
   selectorsToAdd = {},
+  initFacetName = undefined,
+  initFunctionName = "init",
   initFacetAddress = ethers.constants.AddressZero,
   initArgs = [],
   account = null,
@@ -551,8 +558,18 @@ async function upgradeWithDeployedFacets({
 
   let functionCall = "0x";
   if (initFacetAddress !== ethers.constants.AddressZero) {
-    const initFacet = await ethers.getContractAt("IDiamondCut", initFacetAddress);
-    functionCall = await initFacet.interface.encodeFunctionData("init", initArgs);
+    let resolvedInitFacetName = initFacetName;
+    if (!resolvedInitFacetName) {
+      const idx = facetAddresses.findIndex(
+        (addr) => addr.toLowerCase() === initFacetAddress.toLowerCase()
+      );
+      if (idx !== -1) resolvedInitFacetName = facetNames[idx];
+    }
+    if (!resolvedInitFacetName) {
+      throw Error("initFacetName is required when initFacetAddress is not in facetAddresses.");
+    }
+    const initFacet = await ethers.getContractAt(resolvedInitFacetName, initFacetAddress);
+    functionCall = await initFacet.interface.encodeFunctionData(initFunctionName, initArgs);
     if (verbose) console.log(`Function call: ${functionCall.toString().substring(0, 100)}`);
   }
 
@@ -585,6 +602,7 @@ async function upgradeWithNewFacets({
   selectorsToRemove = [],
   selectorsToAdd = {},
   initFacetName = undefined,
+  initFunctionName = "init",
   initArgs = [],
   libraries = {},
   initFacetAddress = ethers.constants.AddressZero,
@@ -722,7 +740,7 @@ async function upgradeWithNewFacets({
     } else {
       if (verbose) console.log("Using init facet: " + initFacet.address);
     }
-    functionCall = await initFacet.interface.encodeFunctionData("init", initArgs);
+    functionCall = await initFacet.interface.encodeFunctionData(initFunctionName, initArgs);
     if (verbose) console.log(`Function call: ${functionCall.toString().substring(0, 100)}`);
     initFacetAddress = initFacet.address;
   }

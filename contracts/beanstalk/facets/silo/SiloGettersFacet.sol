@@ -10,6 +10,7 @@ import {LibRedundantMath128} from "contracts/libraries/Math/LibRedundantMath128.
 import {LibGerminate} from "contracts/libraries/Silo/LibGerminate.sol";
 import {ReentrancyGuard} from "contracts/beanstalk/ReentrancyGuard.sol";
 import {LibTokenSilo} from "contracts/libraries/Silo/LibTokenSilo.sol";
+import {LibDepositGrownStalk} from "contracts/libraries/Silo/LibDepositGrownStalk.sol";
 import {LibRedundantMath256} from "contracts/libraries/Math/LibRedundantMath256.sol";
 import {LibBytes} from "contracts/libraries/LibBytes.sol";
 import {LibSilo} from "contracts/libraries/Silo/LibSilo.sol";
@@ -338,6 +339,7 @@ contract SiloGettersFacet is ReentrancyGuard {
      * @notice Returns the total supply of Roots.
      */
     function totalRoots() external view returns (uint256) {
+        if (s.sys.silo.stalk == 0) return 0;
         return s.sys.silo.roots;
     }
 
@@ -417,12 +419,13 @@ contract SiloGettersFacet is ReentrancyGuard {
      * of Roots when it started Raining.
      */
     function balanceOfRoots(address account) external view returns (uint256) {
+        if (s.sys.silo.stalk == 0) return 0;
         (, uint256 germinatingRoots) = LibGerminate.getFinishedGerminatingStalkAndRoots(
             account,
             s.accts[account].lastUpdate,
             s.sys.season.current
         );
-        return s.accts[account].roots.add(germinatingRoots);
+        return LibSilo.effectiveAccountRoots(account).add(germinatingRoots);
     }
 
     /**
@@ -470,6 +473,18 @@ contract SiloGettersFacet is ReentrancyGuard {
     }
 
     /**
+     * @notice Returns the Grown Stalk for a single deposit eligible toward fee-free redemption
+     * thresholds (excluding any unearned split-rounding surplus).
+     */
+    function eligibleGrownStalkForDeposit(
+        address account,
+        address token,
+        int96 stem
+    ) external view returns (uint256) {
+        return LibTokenSilo.eligibleGrownStalkForDeposit(account, token, stem);
+    }
+
+    /**
      * @notice Returns the balance of Earned Beans for `account`. Earned Beans
      * are the Beans distributed to Stalkholders during {Sun-rewardToSilo}.
      */
@@ -481,7 +496,7 @@ contract SiloGettersFacet is ReentrancyGuard {
                 s.sys.season.current
             );
         uint256 accountStalk = s.accts[account].stalk.add(germinatingStalk);
-        uint256 accountRoots = s.accts[account].roots.add(germinatingRoots);
+        uint256 accountRoots = LibSilo.effectiveAccountRoots(account).add(germinatingRoots);
         beans = LibSilo._balanceOfEarnedBeans(accountStalk, accountRoots);
     }
 
@@ -583,7 +598,8 @@ contract SiloGettersFacet is ReentrancyGuard {
      * Raining during a Silo update.
      */
     function balanceOfRainRoots(address account) external view returns (uint256) {
-        return s.accts[account].sop.rainRoots;
+        if (s.sys.silo.stalk == 0) return 0;
+        return LibSilo.effectiveAccountRainRoots(account);
     }
 
     /**
@@ -595,7 +611,7 @@ contract SiloGettersFacet is ReentrancyGuard {
     ) external view returns (AccountSeasonOfPlenty memory sop) {
         sop.lastRain = s.accts[account].lastRain;
         sop.lastSop = s.accts[account].lastSop;
-        sop.roots = s.accts[account].sop.rainRoots;
+        sop.roots = s.sys.silo.stalk == 0 ? 0 : LibSilo.effectiveAccountRainRoots(account);
         address[] memory wells = LibWhitelistedTokens.getSoppableWellLpTokens(); // includes previously whitelisted tokens
         sop.farmerSops = new FarmerSops[](wells.length);
         for (uint256 i; i < wells.length; i++) {
@@ -606,6 +622,7 @@ contract SiloGettersFacet is ReentrancyGuard {
     }
 
     function totalRainRoots() external view returns (uint256) {
+        if (s.sys.silo.stalk == 0) return 0;
         return s.sys.rain.roots;
     }
 
@@ -746,6 +763,211 @@ contract SiloGettersFacet is ReentrancyGuard {
         address token
     ) public view returns (uint256[] memory depositIds) {
         return s.accts[account].depositIdList[token].depositIds;
+    }
+
+    /// @notice Returns up to limit deposit IDs in account storage order.
+    function getTokenDepositIdsForAccountPrefix(
+        address account,
+        address token,
+        uint256 limit
+    ) external view returns (uint256[] memory ids) {
+        uint256[] storage allIds = s.accts[account].depositIdList[token].depositIds;
+        uint256 count = allIds.length < limit ? allIds.length : limit;
+        ids = new uint256[](count);
+        for (uint256 i; i < count; ++i) ids[i] = allIds[i];
+    }
+
+    struct RedemptionScanContext {
+        address account;
+        uint96 threshold;
+        int96 mature;
+        int96 stemTip;
+        uint256 maxGrown;
+    }
+
+    struct RedemptionCrateBuffers {
+        int96[] youngestStems;
+        uint256[] youngestAmounts;
+        uint256 youngestCount;
+        int96[] largestStems;
+        uint256[] largestAmounts;
+        uint256 largestCount;
+    }
+
+    /// @notice Bounded in-Diamond scan of up to `maxToScan` deposit IDs returning up to `maxResults`
+    /// newest eligible LP crates (descending stem order) and up to `maxResults` largest eligible
+    /// LP crates (descending amount order) in a single pass.
+    /// @dev When `len <= maxToScan`, scans every crate once. When `len > maxToScan`, scans
+    /// `headLimit = maxToScan / 2` crates from the start (`0..headLimit-1`) and
+    /// `tailLimit = maxToScan - headLimit` crates from the end (`len-1..len-tailLimit`) with zero
+    /// overlap.
+    function getEligibleRedemptionLpCrates(
+        address account,
+        address well,
+        uint256 maxGrown,
+        uint256 maxToScan,
+        uint256 maxResults
+    )
+        external
+        view
+        returns (
+            int96[] memory stems,
+            uint256[] memory amounts,
+            int96[] memory largestStems,
+            uint256[] memory largestAmounts
+        )
+    {
+        RedemptionScanContext memory ctx;
+        ctx.account = account;
+        ctx.threshold = s.sys.siloRedemption.minGrownStalkPerBdv;
+        ctx.maxGrown = maxGrown;
+        require(ctx.threshold != 0, "Redemption: uninitialized policy");
+        if (maxToScan == 0 || maxResults == 0) {
+            return (new int96[](0), new uint256[](0), new int96[](0), new uint256[](0));
+        }
+
+        uint256[] storage allIds = s.accts[account].depositIdList[well].depositIds;
+        uint256 len = allIds.length;
+        if (len == 0) {
+            return (new int96[](0), new uint256[](0), new int96[](0), new uint256[](0));
+        }
+
+        ctx.mature = LibGerminate.getHighestNonGerminatingStem(well);
+        ctx.stemTip = LibTokenSilo.stemTipForToken(well);
+        uint256 toScan = len < maxToScan ? len : maxToScan;
+        uint256 cap = toScan < maxResults ? toScan : maxResults;
+
+        RedemptionCrateBuffers memory buf;
+        buf.youngestStems = new int96[](cap);
+        buf.youngestAmounts = new uint256[](cap);
+        buf.largestStems = new int96[](cap);
+        buf.largestAmounts = new uint256[](cap);
+
+        if (len <= maxToScan) {
+            for (uint256 k; k < len; ++k) {
+                _considerRedemptionCrate(ctx, buf, allIds[len - 1 - k]);
+            }
+        } else {
+            uint256 headLimit = maxToScan / 2;
+            uint256 tailLimit = maxToScan - headLimit;
+            // Disjoint because headLimit + tailLimit == maxToScan < len.
+            for (uint256 k; k < headLimit; ++k) {
+                _considerRedemptionCrate(ctx, buf, allIds[k]);
+            }
+            for (uint256 k; k < tailLimit; ++k) {
+                _considerRedemptionCrate(ctx, buf, allIds[len - 1 - k]);
+            }
+        }
+
+        stems = buf.youngestStems;
+        amounts = buf.youngestAmounts;
+        largestStems = buf.largestStems;
+        largestAmounts = buf.largestAmounts;
+        uint256 youngestCount = buf.youngestCount;
+        uint256 largestCount = buf.largestCount;
+        assembly {
+            mstore(stems, youngestCount)
+            mstore(amounts, youngestCount)
+            mstore(largestStems, largestCount)
+            mstore(largestAmounts, largestCount)
+        }
+    }
+
+    function _considerRedemptionCrate(
+        RedemptionScanContext memory ctx,
+        RedemptionCrateBuffers memory buf,
+        uint256 depositId
+    ) private view {
+        (bool eligible, int96 stem, uint256 amount) = _checkRedemptionCrate(ctx, depositId);
+        if (!eligible) return;
+        buf.youngestCount = _insertNewestRedemptionCrate(
+            buf.youngestStems,
+            buf.youngestAmounts,
+            buf.youngestCount,
+            stem,
+            amount
+        );
+        buf.largestCount = _insertLargestRedemptionCrate(
+            buf.largestStems,
+            buf.largestAmounts,
+            buf.largestCount,
+            stem,
+            amount
+        );
+    }
+
+    function _checkRedemptionCrate(
+        RedemptionScanContext memory ctx,
+        uint256 depositId
+    ) private view returns (bool eligible, int96 stem, uint256 amount) {
+        stem = int96(uint96(depositId));
+        if (stem > ctx.mature || stem > ctx.stemTip) return (false, stem, 0);
+        Deposit memory dep = s.accts[ctx.account].deposits[depositId];
+        if (dep.amount == 0 || dep.bdv == 0) return (false, stem, 0);
+        uint256 deltaStemTip = uint256(int256(ctx.stemTip) - int256(stem));
+        uint256 nominal = deltaStemTip * uint256(dep.bdv);
+        uint256 eligibleGrowth = LibDepositGrownStalk.eligibleGrown(
+            ctx.account,
+            depositId,
+            nominal
+        ) / uint256(dep.bdv);
+        uint256 exactGrowth = LibDepositGrownStalk.grown(ctx.account, depositId, nominal) /
+            uint256(dep.bdv);
+        if (eligibleGrowth < ctx.threshold || exactGrowth > ctx.maxGrown) return (false, stem, 0);
+        return (true, stem, uint256(dep.amount));
+    }
+
+    function _insertNewestRedemptionCrate(
+        int96[] memory stems,
+        uint256[] memory amounts,
+        uint256 count,
+        int96 stem,
+        uint256 amount
+    ) private pure returns (uint256) {
+        uint256 i = count;
+        if (count == stems.length) {
+            if (stem <= stems[count - 1]) return count;
+            --i;
+        } else {
+            ++count;
+        }
+        while (i != 0 && stem > stems[i - 1]) {
+            stems[i] = stems[i - 1];
+            amounts[i] = amounts[i - 1];
+            --i;
+        }
+        stems[i] = stem;
+        amounts[i] = amount;
+        return count;
+    }
+
+    function _insertLargestRedemptionCrate(
+        int96[] memory stems,
+        uint256[] memory amounts,
+        uint256 count,
+        int96 stem,
+        uint256 amount
+    ) private pure returns (uint256) {
+        uint256 i = count;
+        if (count == stems.length) {
+            if (
+                amount < amounts[count - 1] ||
+                (amount == amounts[count - 1] && stem <= stems[count - 1])
+            ) return count;
+            --i;
+        } else {
+            ++count;
+        }
+        while (
+            i != 0 && (amount > amounts[i - 1] || (amount == amounts[i - 1] && stem > stems[i - 1]))
+        ) {
+            stems[i] = stems[i - 1];
+            amounts[i] = amounts[i - 1];
+            --i;
+        }
+        stems[i] = stem;
+        amounts[i] = amount;
+        return count;
     }
 
     function getIndexForDepositId(

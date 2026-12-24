@@ -33,7 +33,7 @@ import "@openzeppelin/contracts/token/ERC20/IERC20.sol";
  * @param usdTokenPrice A mapping from token address to usd price.
  * @param sops A mapping from Season to Plenty Per Root (PPR) in that Season. Plenty Per Root is 0 if a Season of Plenty did not occur.
  * @param fields mapping of Field ID to Storage.Field.
- * @param convertCapacity A mapping from block number to the amount of Beans that can be converted towards peg in this block before stalk penalty becomes applied.
+ * @param convertCapacity A mapping from block timestamp (seconds) to the amount of Beans that can be converted towards peg in that timestamp second before stalk penalty becomes applied.
  * @param oracleImplementation A mapping from token to its oracle implementation.
  * @param shipmentRoutes Define the distribution of newly minted Beans.
  * @param _buffer_1 Reserved storage for future additions.
@@ -92,7 +92,115 @@ struct System {
     ExtEvaluationParameters extEvaluationParameters;
     GaugeData gaugeData;
     mapping(address => Implementation) tokenHook;
-    // A buffer is not included here, bc current layout of AppStorage makes it unnecessary.
+    AutoConvert autoConvert;
+    // Append only. Per-token live index; existing per-account deposit IDs remain unchanged.
+    mapping(address => OrderedDepositList) orderedDeposits;
+    // Do not extend Auto convert in place: that would shift orderedDeposits.
+    // Per-cycle priority state keyed by autoConvertCycleId; a new cycle starts with fresh cursors.
+    mapping(uint32 => AutoConvertCycle) autoConvertCycles;
+    // Current EMA-based grown-Stalk threshold for atomic, fee-free Silo redemptions.
+    SiloRedemption siloRedemption;
+}
+
+struct SiloRedemption {
+    uint96 minGrownStalkPerBdv;
+    uint32 initializedSeason;
+    mapping(address => bool) wells;
+}
+
+struct AutoConvertCycle {
+    uint256 deprecatedMinPositionBdv; // Reserved historical-BDV floor; never reinterpret as LP.
+    mapping(address => AutoConvertCursor[2]) cursors;
+    mapping(address => uint256) deprecatedMinPositionLp; // Reserved legacy marker; custom values require reconfiguration.
+}
+
+/// @dev Certified skipped prefix per direction, repaired by live deposit hooks.
+struct AutoConvertCursor {
+    bool initialized;
+    bytes32 next;
+    bytes32 germinatingWake;
+    int96 matureStem;
+    // A bounded lookahead window lets maintenance cross dust gaps BETWEEN fills.
+    bytes32[16] queued;
+    uint8 queuedCount;
+}
+
+struct OrderedDepositList {
+    bool enabled;
+    bytes32 head;
+    bytes32 tail;
+    uint256 count;
+    uint256 indexedAmount;
+    mapping(bytes32 => OrderedDepositNode) nodes;
+    // Appended mapping-value storage; existing fields and node IDs retain their slots.
+    mapping(int96 => OrderedDepositBucket) buckets;
+    ExactStemBitmap bitmap;
+    uint256 lastSequence;
+    bool bitmapEnabled;
+}
+
+struct ExactStemBitmap {
+    mapping(uint256 => mapping(uint96 => uint256)) words;
+}
+
+struct OrderedDepositBucket {
+    bytes32 head;
+    bytes32 tail;
+}
+
+struct OrderedDepositNode {
+    bytes32 previous;
+    bytes32 next;
+    address account; // Nonzero iff this node is present; packed with stem.
+    int96 stem;
+    uint256 sequence; // Monotonic insertion order, renewed on full deletion/recreation.
+}
+
+// A buffer is not included here, bc current layout of AppStorage makes it unnecessary.
+
+/**
+ * @notice Storage for the ongoing Auto Convert Up recovery mechanism.
+ * @dev This struct is appended to System, which is the final member of AppStorage. Auto Convert
+ * intentionally keeps its accounting independent from normal Convert Up capacity and bonuses.
+ */
+struct AutoConvert {
+    bool configured;
+    bool active;
+    bool paused;
+    // One Auto Convert cycle: configureAutoConvert through end. Increments per configuration,
+    // not per conversion, and is unrelated to a peg cycle (cycleComplete).
+    uint32 autoConvertCycleId;
+    uint32 configVersion;
+    uint32 activationSeason;
+    uint32 lastUsedObservationSeason;
+    uint256 minExecutionValueUsd; // Reserved historical batch-minimum slot; never read by production.
+    uint256 totalBdvConverted;
+    uint256 fixedReward; // Deprecated reserved storage; no operational reward semantics.
+    uint256 rewardReserve; // Deprecated reserved storage; no operational reward semantics.
+    mapping(address => uint32) configuredWellVersion; // Per-Well policy/fingerprint readiness, not membership.
+    mapping(address => bytes32) wellConfigurationHash;
+    mapping(address => AutoConvertWellObservation) wellObservations;
+    mapping(address => uint256) minLpPerExecution;
+    mapping(address => uint256) maxLpPerExecution;
+    bool policyConfigured; // Deprecated reserved storage; no operational reward semantics.
+    uint16 maxRewardBps; // Deprecated reserved storage; no operational reward semantics.
+    uint256 maxValuePerWellUsd; // Deprecated reserved slot; no runtime reads or writes.
+    uint256 maxLossPerExecutionUsd; // Deprecated reserved slot.
+    uint256 totalReferenceLossUsd; // Deprecated reserved slot.
+}
+
+struct AutoConvertWellObservation {
+    bool valid;
+    uint32 season;
+    uint32 configVersion;
+    uint40 timestamp;
+    uint128 reserve0;
+    uint128 reserve1;
+    int256 twaDeltaB;
+    uint256 beanUsdPrice;
+    // USD value of the non-Bean reserve, priced over the same window as the reserves and
+    // beanUsdPrice. Weights this Well in the schedule's liquidity-weighted reference price.
+    uint256 usdLiquidity;
 }
 
 /**
@@ -237,7 +345,6 @@ struct AssetSilo {
  * @param isWhitelistedLp whether the address is a whitelisted LP token.
  * @param isWhitelistedWell whether the address is a whitelisted Well token.
  */
-
 struct WhitelistStatus {
     address token;
     bool isWhitelisted;

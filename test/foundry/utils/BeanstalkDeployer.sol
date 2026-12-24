@@ -11,16 +11,21 @@ import {Diamond} from "contracts/beanstalk/Diamond.sol";
 import {IDiamondCut} from "contracts/interfaces/IDiamondCut.sol";
 import {MockInitDiamond} from "contracts/mocks/newMockInitDiamond.sol";
 import {InitDiamond} from "contracts/beanstalk/init/newInitDiamond.sol";
-import {DiamondLoupeFacet} from "contracts/beanstalk/facets/diamond/DiamondLoupeFacet.sol";
 
 /// Beanstalk Contracts w/external libraries.
 import {MockAttackFacet} from "contracts/mocks/mockFacets/MockAttackFacet.sol";
 import {MockConvertFacet, ConvertFacet} from "contracts/mocks/mockFacets/MockConvertFacet.sol";
 import {MockSeasonFacet, SeasonFacet} from "contracts/mocks/mockFacets/MockSeasonFacet.sol";
 import {MockSiloFacet, SiloFacet} from "contracts/mocks/mockFacets/MockSiloFacet.sol";
-import {MockPipelineConvertFacet, PipelineConvertFacet} from "contracts/mocks/mockFacets/MockPipelineConvertFacet.sol";
 import {MockWhitelistFacet, WhitelistFacet} from "contracts/mocks/mockFacets/MockWhitelistFacet.sol";
 import {MockFieldFacet, FieldFacet} from "contracts/mocks/mockFacets/MockFieldFacet.sol";
+import {MockAutoConvertFacet} from "contracts/mocks/mockFacets/MockAutoConvertFacet.sol";
+import {AutoConvertFacet} from "contracts/beanstalk/facets/silo/AutoConvertFacet.sol";
+import {AutoConvertPolicyFacet} from "contracts/beanstalk/facets/silo/AutoConvertPolicyFacet.sol";
+import {AutoConvertAdminFacet} from "contracts/beanstalk/facets/silo/AutoConvertAdminFacet.sol";
+import {AutoConvertViewFacet} from "contracts/beanstalk/facets/silo/AutoConvertViewFacet.sol";
+import {OrderedDepositsFacet} from "contracts/beanstalk/facets/silo/OrderedDepositsFacet.sol";
+import {SiloRedemptionFacet} from "contracts/beanstalk/facets/silo/SiloRedemptionFacet.sol";
 import {SeasonGettersFacet} from "contracts/beanstalk/facets/sun/SeasonGettersFacet.sol";
 import {DiamondCutFacet} from "contracts/beanstalk/facets/diamond/DiamondCutFacet.sol";
 import {IDiamondLoupe} from "contracts/interfaces/IDiamondLoupe.sol";
@@ -44,6 +49,8 @@ contract BeanstalkDeployer is Utils {
         "GaugeFacet",
         "LiquidityWeightFacet",
         "SiloGettersFacet",
+        "OrderedDepositsFacet",
+        "SiloRedemptionFacet",
         "ConvertGettersFacet",
         "ConvertBatchFacet",
         "MetadataFacet",
@@ -55,7 +62,11 @@ contract BeanstalkDeployer is Utils {
         "GaugeGettersFacet",
         "TractorFacet",
         "ApprovalFacet",
-        "ShipmentPlannerFacet"
+        "ShipmentPlannerFacet",
+        "AutoConvertPolicyFacet",
+        "AutoConvertAdminFacet",
+        "AutoConvertViewFacet",
+        "PipelineConvertFacet"
     ];
 
     // Facets that have a mock counter part should be appended here.
@@ -65,9 +76,9 @@ contract BeanstalkDeployer is Utils {
         "SiloFacet", // MockSiloFacet
         "ConvertFacet", // MockConvertFacet
         "SeasonFacet", // MockSeasonFacet
-        "PipelineConvertFacet", // MockPipelineConvertFacet
         "SeasonGettersFacet", // MockSeasonGettersFacet
-        "TokenHookFacet" // MockTokenHookFacet
+        "TokenHookFacet", // MockTokenHookFacet
+        "AutoConvertFacet" // MockAutoConvertFacet
     ];
     address[] initialDeployFacetAddresses;
     string[] initialDeploFacetNames;
@@ -141,8 +152,19 @@ contract BeanstalkDeployer is Utils {
                 continue;
             }
 
-            if (keccak256(abi.encode(facetName)) == keccak256(abi.encode("SeasonGettersFacet"))) {
+            bytes32 hashedName = keccak256(abi.encode(facetName));
+            if (hashedName == keccak256(abi.encode("SeasonGettersFacet"))) {
                 facetAddresses[facetCounter++] = address(new SeasonGettersFacet());
+            } else if (hashedName == keccak256(abi.encode("AutoConvertAdminFacet"))) {
+                facetAddresses[facetCounter++] = address(new AutoConvertAdminFacet());
+            } else if (hashedName == keccak256(abi.encode("AutoConvertPolicyFacet"))) {
+                facetAddresses[facetCounter++] = address(new AutoConvertPolicyFacet());
+            } else if (hashedName == keccak256(abi.encode("AutoConvertViewFacet"))) {
+                facetAddresses[facetCounter++] = address(new AutoConvertViewFacet());
+            } else if (hashedName == keccak256(abi.encode("OrderedDepositsFacet"))) {
+                facetAddresses[facetCounter++] = address(new OrderedDepositsFacet());
+            } else if (hashedName == keccak256(abi.encode("SiloRedemptionFacet"))) {
+                facetAddresses[facetCounter++] = address(new SiloRedemptionFacet());
             } else {
                 facetAddresses[facetCounter++] = address(deployCode(facetName));
             }
@@ -199,11 +221,11 @@ contract BeanstalkDeployer is Utils {
                 } else {
                     facetAddress = address(new SiloFacet());
                 }
-            } else if (hashedName == keccak256(abi.encode("PipelineConvertFacet"))) {
+            } else if (hashedName == keccak256(abi.encode("AutoConvertFacet"))) {
                 if (mock) {
-                    facetAddress = address(new MockPipelineConvertFacet());
+                    facetAddress = address(new MockAutoConvertFacet());
                 } else {
-                    facetAddress = address(new PipelineConvertFacet());
+                    facetAddress = address(new AutoConvertFacet());
                 }
             } else {
                 facetAddress = address(deployCode(facet));
@@ -337,7 +359,16 @@ contract BeanstalkDeployer is Utils {
         string memory initContractName,
         bytes memory initData
     ) internal {
-        setupFacetAddresses(true, false, true);
+        _upgradeAllFacets(beanstalkAddress, initContractName, initData, true);
+    }
+
+    function _upgradeAllFacets(
+        address beanstalkAddress,
+        string memory initContractName,
+        bytes memory initData,
+        bool mock
+    ) internal {
+        setupFacetAddresses(mock, false, true);
 
         // Deploy the init contract if a name is provided
         address initAddress = address(0);
@@ -696,41 +727,6 @@ contract BeanstalkDeployer is Utils {
             }
         }
         return false;
-    }
-
-    function _decodeDiamondCut(
-        bytes memory data
-    ) internal pure returns (IDiamondCut.FacetCut[] memory) {
-        uint256 pointer = 0;
-        uint256 numCuts = uint256(bytes32(slice(data, pointer, 32)));
-        pointer += 32;
-
-        IDiamondCut.FacetCut[] memory cuts = new IDiamondCut.FacetCut[](numCuts);
-
-        for (uint256 i = 0; i < numCuts; i++) {
-            address facetAddress = address(bytes20(slice(data, pointer, 20)));
-            pointer += 20;
-
-            uint8 action = uint8(slice(data, pointer, 1)[0]);
-            pointer += 1;
-
-            uint16 numSelectors = uint16(bytes2(slice(data, pointer, 2)));
-            pointer += 2;
-
-            bytes4[] memory selectors = new bytes4[](numSelectors);
-            for (uint256 j = 0; j < numSelectors; j++) {
-                selectors[j] = bytes4(slice(data, pointer, 4));
-                pointer += 4;
-            }
-
-            cuts[i] = IDiamondCut.FacetCut(
-                facetAddress,
-                IDiamondCut.FacetCutAction(action),
-                selectors
-            );
-        }
-
-        return cuts;
     }
 
     function slice(

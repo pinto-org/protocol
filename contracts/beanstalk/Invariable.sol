@@ -17,7 +17,8 @@ import {BeanstalkERC20} from "contracts/tokens/ERC20/BeanstalkERC20.sol";
  * @notice Implements modifiers that maintain protocol wide invariants.
  * @dev Every external writing function should use as many non-redundant invariant modifiers as possible.
  * @dev https://www.nascent.xyz/idea/youre-writing-require-statements-wrong
- **/
+ *
+ */
 abstract contract Invariable {
     using LibRedundantMath256 for uint256;
     using LibRedundantMathSigned256 for int256;

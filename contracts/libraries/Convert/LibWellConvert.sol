@@ -4,24 +4,26 @@
 
 pragma solidity ^0.8.20;
 
-import {LibRedundantMath256} from "contracts/libraries/Math/LibRedundantMath256.sol";
 import {LibConvertData} from "contracts/libraries/Convert/LibConvertData.sol";
 import {LibWell} from "contracts/libraries/Well/LibWell.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
+import {SafeERC20} from "@openzeppelin/contracts/token/ERC20/utils/SafeERC20.sol";
 import {Call, IWell} from "contracts/interfaces/basin/IWell.sol";
 import {IBeanstalkWellFunction} from "contracts/interfaces/basin/IBeanstalkWellFunction.sol";
 import {LibAppStorage, AppStorage} from "contracts/libraries/LibAppStorage.sol";
 import {BeanstalkERC20} from "contracts/tokens/ERC20/BeanstalkERC20.sol";
 import {LibWhitelistedTokens} from "contracts/libraries/Silo/LibWhitelistedTokens.sol";
+import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
 
 /**
  * @title Well Convert Library
  * @notice Contains Functions to convert from/to Well LP tokens to/from Beans
  * in the direction of the Peg.
- **/
+ *
+ */
 library LibWellConvert {
-    using LibRedundantMath256 for uint256;
     using LibConvertData for bytes;
+    using SafeERC20 for IERC20;
 
     /**
      * @dev Calculates the maximum amount of Beans that can be
@@ -81,13 +83,14 @@ library LibWellConvert {
         );
 
         reserves[beanIndex] = beansAtPeg;
-        return
-            lpSupplyNow.sub(
-                IBeanstalkWellFunction(wellFunction.target).calcLpTokenSupply(
-                    reserves,
-                    wellFunction.data
-                )
-            );
+        uint256 lpSupplyAtPeg = IBeanstalkWellFunction(wellFunction.target).calcLpTokenSupply(
+            reserves,
+            wellFunction.data
+        );
+        // LP-retained fees make the reserve-derived curve supply larger than the ERC-20 supply.
+        // Translate the invariant contraction into actual LP shares so Convert cannot overshoot
+        // peg after fees have accrued.
+        return Math.mulDiv(IERC20(well).totalSupply(), lpSupplyNow - lpSupplyAtPeg, lpSupplyNow);
     }
 
     /**
@@ -98,8 +101,12 @@ library LibWellConvert {
         address well,
         uint256 amountIn
     ) internal view returns (uint256 beans) {
-        AppStorage storage s = LibAppStorage.diamondStorage();
-        beans = IWell(well).getRemoveLiquidityOneTokenOut(amountIn, IERC20(s.sys.bean));
+        // Public Silo Converts pay the same applicable fee as an ordinary one-token exit.
+        // Only the bounded auto-convert controller uses the dedicated protocol exemption.
+        beans = IWell(well).getRemoveLiquidityOneTokenOut(
+            amountIn,
+            IERC20(LibAppStorage.diamondStorage().sys.bean)
+        );
     }
 
     /**
@@ -194,7 +201,13 @@ library LibWellConvert {
         uint256 maxBeans = beansToPeg(well);
         require(maxBeans > 0, "Convert: P must be >= 1.");
         beansConverted = beans > maxBeans ? maxBeans : beans;
-        BeanstalkERC20(s.sys.bean).transfer(well, beansConverted);
-        lp = IWell(well).sync(address(this), minLP);
+        IERC20[] memory tokens = IWell(well).tokens();
+        uint256[] memory amounts = new uint256[](tokens.length);
+        amounts[LibWell.getBeanIndex(tokens)] = beansConverted;
+        // Pull exactly this Convert's input: unsynced donations must not select fee policy
+        // or change the LP quote. Never leave an allowance over protocol-owned Pinto.
+        IERC20(s.sys.bean).forceApprove(well, beansConverted);
+        lp = IWell(well).addLiquidity(amounts, minLP, address(this), block.timestamp);
+        IERC20(s.sys.bean).forceApprove(well, 0);
     }
 }

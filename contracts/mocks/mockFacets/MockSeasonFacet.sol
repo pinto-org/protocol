@@ -5,10 +5,12 @@
 pragma solidity ^0.8.20;
 
 import "contracts/beanstalk/facets/sun/SeasonFacet.sol";
-import {AssetSettings, Deposited, Field, GerminationSide, GaugeId, Gauge} from "contracts/beanstalk/storage/System.sol";
+import {GerminationSide, GaugeId, Gauge} from "contracts/beanstalk/storage/System.sol";
 import {Decimal} from "contracts/libraries/Decimal.sol";
 import {LibSeedGauge} from "contracts/libraries/Gauge/LibSeedGauge.sol";
 import {LibWellMinting} from "contracts/libraries/Minting/LibWellMinting.sol";
+import {LibMinting} from "contracts/libraries/Minting/LibMinting.sol";
+import {C} from "contracts/C.sol";
 import {LibEvaluate} from "contracts/libraries/LibEvaluate.sol";
 import {LibTokenSilo} from "contracts/libraries/Silo/LibTokenSilo.sol";
 import {IWell, Call} from "contracts/interfaces/basin/IWell.sol";
@@ -65,7 +67,7 @@ contract MockSeasonFacet is SeasonFacet {
         mockStepSilo(amount);
         LibGerminate.endTotalGermination(
             s.sys.season.current,
-            LibWhitelistedTokens.getWhitelistedTokens()
+            LibWhitelistedTokens.getSiloTokens()
         );
     }
 
@@ -79,24 +81,24 @@ contract MockSeasonFacet is SeasonFacet {
         s.sys.season.current += 1;
         s.sys.season.sunriseBlock = uint64(block.number);
         // update last snapshot in beanstalk.
-        stepOracle();
+        (, LibFlood.WellDeltaB[] memory observedDeltaBs) = stepOracle();
         LibGerminate.endTotalGermination(
             s.sys.season.current,
-            LibWhitelistedTokens.getWhitelistedTokens()
+            LibWhitelistedTokens.getSiloTokens()
         );
-        mockStartSop();
+        mockStartSop(observedDeltaBs);
     }
 
     function rainSunrises(uint256 amount) public {
         require(!s.sys.paused, "Season: Paused.");
         for (uint256 i; i < amount; ++i) {
             s.sys.season.current += 1;
-            stepOracle();
+            (, LibFlood.WellDeltaB[] memory observedDeltaBs) = stepOracle();
             LibGerminate.endTotalGermination(
                 s.sys.season.current,
-                LibWhitelistedTokens.getWhitelistedTokens()
+                LibWhitelistedTokens.getSiloTokens()
             );
-            mockStartSop();
+            mockStartSop(observedDeltaBs);
         }
         s.sys.season.sunriseBlock = uint64(block.number);
     }
@@ -109,9 +111,9 @@ contract MockSeasonFacet is SeasonFacet {
         stepOracle();
         LibGerminate.endTotalGermination(
             s.sys.season.current,
-            LibWhitelistedTokens.getWhitelistedTokens()
+            LibWhitelistedTokens.getSiloTokens()
         );
-        LibFlood.handleRain(2);
+        LibFlood.handleRain(2, new LibFlood.WellDeltaB[](0));
     }
 
     function rainSiloSunrise(uint256 amount) public {
@@ -119,12 +121,12 @@ contract MockSeasonFacet is SeasonFacet {
         s.sys.season.current += 1;
         s.sys.season.sunriseBlock = uint64(block.number);
         // update last snapshot in beanstalk.
-        stepOracle();
+        (, LibFlood.WellDeltaB[] memory observedDeltaBs) = stepOracle();
         LibGerminate.endTotalGermination(
             s.sys.season.current,
-            LibWhitelistedTokens.getWhitelistedTokens()
+            LibWhitelistedTokens.getSiloTokens()
         );
-        mockStartSop();
+        mockStartSop(observedDeltaBs);
         mockStepSilo(amount);
     }
 
@@ -133,13 +135,27 @@ contract MockSeasonFacet is SeasonFacet {
         s.sys.season.current += 1;
         s.sys.season.sunriseBlock = uint64(block.number);
         // update last snapshot in beanstalk.
-        stepOracle();
+        (, LibFlood.WellDeltaB[] memory observedDeltaBs) = stepOracle();
         LibGerminate.endTotalGermination(
             s.sys.season.current,
-            LibWhitelistedTokens.getWhitelistedTokens()
+            LibWhitelistedTokens.getSiloTokens()
         );
-        mockStartSop();
+        mockStartSop(observedDeltaBs);
         mockStepSilo(amount);
+    }
+
+    /**
+     * @notice Evaluates Weather from a synthetic deltaB and applies it, including Rain.
+     * @dev Mock-only. No completed per-Well oracle observation exists on this path, so the
+     * Flood mint budget is zero and a continuing Rain never Floods here. Use a sunrise that
+     * calls {stepOracle} (e.g. rainSunrise) to test Flood behavior.
+     */
+    function calcCaseIdAndHandleRain(
+        int256 deltaB
+    ) internal returns (LibEvaluate.BeanstalkState memory bs) {
+        bool hasSupply;
+        (bs, hasSupply) = evaluateWeather(deltaB);
+        applyWeather(bs, hasSupply, new LibFlood.WellDeltaB[](0));
     }
 
     function sunSunriseWithL2srScaling(int256 deltaB, uint256) public {
@@ -224,7 +240,7 @@ contract MockSeasonFacet is SeasonFacet {
             s.sys.season.current += 2;
             LibGerminate.endTotalGermination(
                 s.sys.season.current,
-                LibWhitelistedTokens.getWhitelistedTokens()
+                LibWhitelistedTokens.getSiloTokens()
             );
             s.sys.season.current += _s - 2;
         } else {
@@ -244,7 +260,7 @@ contract MockSeasonFacet is SeasonFacet {
         s.sys.season.sunriseBlock = uint64(block.number);
         LibGerminate.endTotalGermination(
             s.sys.season.current,
-            LibWhitelistedTokens.getWhitelistedTokens()
+            LibWhitelistedTokens.getSiloTokens()
         );
     }
 
@@ -257,7 +273,7 @@ contract MockSeasonFacet is SeasonFacet {
             if (i < 2) {
                 LibGerminate.endTotalGermination(
                     s.sys.season.current,
-                    LibWhitelistedTokens.getWhitelistedTokens()
+                    LibWhitelistedTokens.getSiloTokens()
                 );
             }
         }
@@ -387,12 +403,26 @@ contract MockSeasonFacet is SeasonFacet {
     }
 
     function captureE() external returns (int256 deltaB) {
-        deltaB = stepOracle();
+        (deltaB, ) = stepOracle();
         emit DeltaB(deltaB);
     }
 
+    /// @dev Exposes whether this capture completed an Auto Convert Up cycle.
+    function captureECycle() external returns (int256 deltaB, bool cycleComplete) {
+        (deltaB, cycleComplete, ) = LibAutoConvert.stepOracle();
+        emit DeltaB(deltaB);
+    }
+
+    /// @dev The pre-Auto Convert per-Well capture, kept for legacy tests: production
+    /// Sunrise captures through LibWellMinting.captureWithValidity.
     function captureWellE(address well) external returns (int256 deltaB) {
-        deltaB = LibWellMinting.capture(well);
+        bytes memory lastSnapshot = s.sys.wellOracleSnapshots[well];
+        if (lastSnapshot.length > 0) {
+            deltaB = LibWellMinting.updateOracle(well, lastSnapshot);
+        } else {
+            LibWellMinting.initializeOracle(well);
+        }
+        deltaB = LibMinting.checkForMaxDeltaB(C.WELL_ABSOLUTE_MAX, C.WELL_RATIO_MAX, deltaB);
         s.sys.season.timestamp = block.timestamp;
         emit DeltaB(deltaB);
     }
@@ -510,11 +540,11 @@ contract MockSeasonFacet is SeasonFacet {
         delete s.sys.silo.germinating[side][token];
     }
 
-    function mockStartSop() internal {
+    function mockStartSop(LibFlood.WellDeltaB[] memory observedDeltaBs) internal {
         // caseId is set to 75 because it satisfies the conditions in handleRain.
         // caseId % 36 3-8 : execessively low pod rate
         // cases / 36  >=2 : at least reasonably high l2sr
-        LibFlood.handleRain(75);
+        LibFlood.handleRain(75, observedDeltaBs);
     }
 
     function mockIncrementGermination(
@@ -682,7 +712,7 @@ contract MockSeasonFacet is SeasonFacet {
         bs = LibEvaluate.evaluateBeanstalk(deltaB, beanSupply);
         bs.oracleFailure = false;
         LibWeather.updateTemperatureAndBeanToMaxLpGpPerBdvRatio(bs);
-        LibFlood.handleRain(bs.caseId);
+        LibFlood.handleRain(bs.caseId, new LibFlood.WellDeltaB[](0));
     }
 
     function getSeasonStart() external view returns (uint256) {
@@ -728,9 +758,6 @@ contract MockSeasonFacet is SeasonFacet {
         emit DeltaB(instDeltaB);
     }
 
-    function setOverallConvertCapacityUsedForBlock(uint256 capacity) external {
-        s.sys.convertCapacity[block.number].overallConvertCapacityUsed = capacity;
-    }
     function setLastSeasonAndThisSeasonBeanSown(
         uint128 lastSeasonBeanSown,
         uint128 thisSeasonBeanSown

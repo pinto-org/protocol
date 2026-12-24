@@ -4,6 +4,7 @@
 
 pragma solidity ^0.8.20;
 
+import {LibGaugeAccess} from "contracts/libraries/Gauge/LibGaugeAccess.sol";
 import {GaugeDefault} from "./abstract/GaugeDefault.sol";
 import {Decimal} from "contracts/libraries/Decimal.sol";
 import {LibEvaluate} from "contracts/libraries/LibEvaluate.sol";
@@ -168,14 +169,18 @@ contract GaugeFacet is GaugeDefault, ReentrancyGuard {
             // decrease cultivation factor.
             // the decrease in cultivation factor is the inverse of the increase in cultivation factor.
             // See Whitepaper for formula.
-            amountChange = 1e12 / amountChange;
-            currentValue = LibGaugeHelpers.linear256(
-                currentValue,
-                false,
-                amountChange,
-                minCultivationFactor,
-                maxCultivationFactor
-            );
+            if (amountChange == 0) {
+                currentValue = minCultivationFactor;
+            } else {
+                amountChange = 1e12 / amountChange;
+                currentValue = LibGaugeHelpers.linear256(
+                    currentValue,
+                    false,
+                    amountChange,
+                    minCultivationFactor,
+                    maxCultivationFactor
+                );
+            }
         }
 
         // update the gauge data.
@@ -251,6 +256,9 @@ contract GaugeFacet is GaugeDefault, ReentrancyGuard {
                 gd.beanMintedThreshold = 0;
                 gd.beansMintedAbovePeg = 0;
                 gd.thresholdSet = false;
+                // Intentional (PI-11; whitepaper Section 7.15): the clearing Season
+                // retains the previous penalty ratio and rolling counter. The time penalty
+                // below starts decaying in subsequent Seasons, so skip it here.
                 return (abi.encode(gv), abi.encode(gd));
             }
             // at this point, the mint penalty is not active.
@@ -400,13 +408,14 @@ contract GaugeFacet is GaugeDefault, ReentrancyGuard {
 
     /**
      * @notice Updates the `optimalPercentDepositedBdv` for a list of whitelisted tokens.
-     * @dev
+     * @dev Only the scheduled Sunrise gauge self-call may mutate LP shares.
      */
     function lpDistributionUpdateGauge(
         bytes memory value,
         bytes memory systemData,
         bytes memory gaugeData
     ) external returns (bytes memory, bytes memory) {
+        LibGaugeAccess.consume();
         return LibGaugeLogic.lpDistributionGauge(value, systemData, gaugeData);
     }
 

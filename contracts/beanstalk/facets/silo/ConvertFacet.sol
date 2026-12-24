@@ -33,7 +33,7 @@ contract ConvertFacet is ConvertBase {
         external
         payable
         fundsSafu
-        noSupplyChange
+        noSupplyIncrease // Ordinary Well fees burn Pinto; minting remains forbidden.
         nonReentrant
         returns (int96 toStem, uint256 fromAmount, uint256 toAmount, uint256 fromBdv, uint256 toBdv)
     {
@@ -43,6 +43,8 @@ contract ConvertFacet is ConvertBase {
     /**
      * @notice convertWithStalkSlippage is a variant of the convert
      * function that allows a user to specify a grown stalk slippage tolerance.
+     * @dev The tolerance also limits the share of its BDV that a direct convert may lose if its Well was
+     * just moved against it. See {LibConvertPenalty.missingOutput}.
      */
     function convertWithStalkSlippage(
         bytes calldata convertData,
@@ -53,7 +55,7 @@ contract ConvertFacet is ConvertBase {
         external
         payable
         fundsSafu
-        noSupplyChange
+        noSupplyIncrease // Ordinary Well fees burn Pinto; minting remains forbidden.
         nonReentrant
         returns (int96 toStem, uint256 fromAmount, uint256 toAmount, uint256 fromBdv, uint256 toBdv)
     {

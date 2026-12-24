@@ -220,7 +220,9 @@ library LibBytes {
      * @notice Verifies that the paste index of the copy data is within bounds.
      */
     function verifyPasteByteIndex(uint256 pasteByteIndex, bytes memory pasteToData) internal pure {
-        require(C.SLOT_SIZE <= pasteByteIndex, "LibBytes: pasteByteIndex too small");
+        // `pasteToData` is calldata: after its length (32 bytes) comes a function selector (4 bytes).
+        // A lower index would overwrite the selector, and so change which function is called.
+        require(C.SLOT_SIZE + 4 <= pasteByteIndex, "LibBytes: pasteByteIndex too small");
         require(pasteByteIndex <= pasteToData.length, "LibBytes: pasteByteIndex too large");
     }
 

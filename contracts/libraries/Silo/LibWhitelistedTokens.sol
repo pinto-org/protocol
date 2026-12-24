@@ -9,6 +9,7 @@ import {LibAppStorage} from "contracts/libraries/LibAppStorage.sol";
 import {AppStorage} from "contracts/beanstalk/storage/AppStorage.sol";
 import {WhitelistStatus} from "contracts/beanstalk/storage/System.sol";
 import {LibWell} from "contracts/libraries/Well/LibWell.sol";
+import {LibAutoConvertPools} from "contracts/libraries/Convert/LibAutoConvertPools.sol";
 
 /**
  * @title LibWhitelistedTokens
@@ -215,6 +216,7 @@ library LibWhitelistedTokens {
         s.sys.silo.whitelistStatuses.push(
             WhitelistStatus(token, isWhitelisted, isWhitelistedLp, isWhitelistedWell, isSoppable)
         );
+        if (isWhitelistedWell) LibAutoConvertPools.whitelistChanged(token);
 
         emit AddWhitelistStatus(
             token,
@@ -239,10 +241,13 @@ library LibWhitelistedTokens {
         AppStorage storage s = LibAppStorage.diamondStorage();
         uint256 tokenStatusIndex = findWhitelistStatusIndex(token);
 
+        bool membershipChanged = s.sys.silo.whitelistStatuses[tokenStatusIndex].isWhitelistedWell !=
+            isWhitelistedWell;
         s.sys.silo.whitelistStatuses[tokenStatusIndex].isWhitelisted = isWhitelisted;
         s.sys.silo.whitelistStatuses[tokenStatusIndex].isWhitelistedLp = isWhitelistedLp;
         s.sys.silo.whitelistStatuses[tokenStatusIndex].isWhitelistedWell = isWhitelistedWell;
         s.sys.silo.whitelistStatuses[tokenStatusIndex].isSoppable = isSoppable;
+        if (membershipChanged) LibAutoConvertPools.whitelistChanged(token);
 
         emit UpdateWhitelistStatus(
             token,

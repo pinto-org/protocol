@@ -84,7 +84,7 @@ contract ShipmentPlannerFacet {
 
     /**
      * @notice Get the current points and cap for the Field portion of payback shipments.
-     * @dev data here in addition to the payback coontracts, contains the payback field id endoded as the third parameter.
+     * @dev data encodes (fieldId, siloPayback, barnPayback), with the receiver first.
      */
     function getPaybackFieldPlan(
         bytes memory data
@@ -92,10 +92,15 @@ contract ShipmentPlannerFacet {
         AppStorage storage s = LibAppStorage.diamondStorage();
         uint256 paybackRatio = calcAndEnforceActivePayback();
         // since payback is active, fetch the remaining payback amounts
-        (uint256 siloRemaining, uint256 barnRemaining) = paybacksRemaining(data);
-
-        // get field id from data (third encoded parameter)
-        (, , uint256 fieldId) = abi.decode(data, (address, address, uint256));
+        (uint256 fieldId, address siloPayback, address barnPayback) = abi.decode(
+            data,
+            (uint256, address, address)
+        );
+        require(fieldId < s.sys.fieldCount, "Field does not exist");
+        (uint256 siloRemaining, uint256 barnRemaining) = paybacksRemaining(
+            siloPayback,
+            barnPayback
+        );
 
         // Add strict % limits.
         // Order of payback based on size of debt is:
@@ -138,7 +143,11 @@ contract ShipmentPlannerFacet {
         // calculate the payback ratio and enforce that payback is active
         uint256 paybackRatio = calcAndEnforceActivePayback();
         // since payback is active, fetch the remaining paybacks
-        (uint256 siloRemaining, uint256 barnRemaining) = paybacksRemaining(data);
+        (address siloPayback, address barnPayback) = abi.decode(data, (address, address));
+        (uint256 siloRemaining, uint256 barnRemaining) = paybacksRemaining(
+            siloPayback,
+            barnPayback
+        );
 
         // if silo is paid off, no need to send pinto to it.
         if (siloRemaining == 0) return ShipmentPlan({points: 0, cap: siloRemaining});
@@ -166,7 +175,7 @@ contract ShipmentPlannerFacet {
 
     /**
      * @notice Get the current points and cap for the Barn portion of payback shipments.
-     * @dev data param contains the silo and barn payback contract addresses to get the remaining paybacks.
+     * @dev data encodes (barnPayback, siloPayback), with the receiver first.
      * @dev The barn is the first payback to be paid off.
      */
     function getPaybackBarnPlan(
@@ -176,7 +185,9 @@ contract ShipmentPlannerFacet {
         // calculate the payback ratio and enforce that payback is active
         uint256 paybackRatio = calcAndEnforceActivePayback();
         // since payback is active, fetch the remaining barn debt
-        (, uint256 barnRemaining) = paybacksRemaining(data);
+        // The receiving contract consumes the first address as its target.
+        address barnPayback = abi.decode(data, (address));
+        uint256 barnRemaining = IBarnPayback(barnPayback).barnRemaining();
 
         uint256 points;
         uint256 cap;
@@ -202,35 +213,25 @@ contract ShipmentPlannerFacet {
         uint256 beanSupply = IERC20(s.sys.bean).totalSupply();
         uint256 seasonalMints = s.sys.season.standardMintedBeans;
 
-        // 0% to budget.
-        if (beanSupply > SUPPLY_BUDGET_FLIP + seasonalMints) {
-            return 0;
-        }
-        // 100% to budget.
-        else if (beanSupply + seasonalMints <= SUPPLY_BUDGET_FLIP) {
-            return PRECISION;
-        }
-        // Partial budget allocation.
-        else {
-            uint256 remainingBudget = SUPPLY_BUDGET_FLIP - (beanSupply - seasonalMints);
-            return (remainingBudget * PRECISION) / seasonalMints;
-        }
+        // Supply already includes this season's standard mints (Sun.stepSun).
+        // A season ending at or below the threshold belongs entirely to budget.
+        if (beanSupply <= SUPPLY_BUDGET_FLIP) return PRECISION;
+        // Subtract only after the comparison. This also handles zero mints
+        // without division and avoids overflow from adding mints to the threshold.
+        uint256 aboveThreshold = beanSupply - SUPPLY_BUDGET_FLIP;
+        if (aboveThreshold >= seasonalMints) return 0;
+        return ((seasonalMints - aboveThreshold) * PRECISION) / seasonalMints;
     }
 
     /**
      * @notice Returns the remaining pinto to be paid off for the silo and barn payback contracts.
-     * @dev When encoding shipment routes for payback contracts, care must be taken to ensure
-     * the silo and barn payback contract addresses are encoded first in `data` in the correct order.
      * @return siloRemaining The remaining pinto to be paid off for the silo payback contract.
      * @return barnRemaining The remaining pinto to be paid off for the barn payback contract.
      */
     function paybacksRemaining(
-        bytes memory data
+        address siloPaybackContract,
+        address barnPaybackContract
     ) private view returns (uint256 siloRemaining, uint256 barnRemaining) {
-        (address siloPaybackContract, address barnPaybackContract) = abi.decode(
-            data,
-            (address, address)
-        );
         siloRemaining = ISiloPayback(siloPaybackContract).siloRemaining();
         barnRemaining = IBarnPayback(barnPaybackContract).barnRemaining();
     }

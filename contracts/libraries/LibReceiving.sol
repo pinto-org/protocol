@@ -8,6 +8,8 @@ import {C} from "contracts/C.sol";
 import {AppStorage, LibAppStorage} from "contracts/libraries/LibAppStorage.sol";
 import {ShipmentRecipient} from "contracts/beanstalk/storage/System.sol";
 import {LibTransfer} from "contracts/libraries/Token/LibTransfer.sol";
+import {LibSilo} from "contracts/libraries/Silo/LibSilo.sol";
+import {IBean} from "contracts/interfaces/IBean.sol";
 import {ISiloPayback} from "contracts/interfaces/ISiloPayback.sol";
 import {IBarnPayback} from "contracts/interfaces/IBarnPayback.sol";
 
@@ -26,12 +28,34 @@ library LibReceiving {
     using SafeCast for uint256;
 
     /**
+     * @dev Gas for the receive function of a repayment contract. The same in every Sunrise, so the
+     * gas limit of a Sunrise cannot make it fail, and a receive function that uses up all of its
+     * gas cannot stop the Sunrise. The receivers use about 45,000 to 62,000, and 710,000 if a
+     * single shipment would pay off all Fertilizer.
+     * Only the receive function has this limit. The ShipmentPlanner first asks the same contracts
+     * what they still need, without one.
+     */
+    uint256 internal constant RECEIVE_GAS = 1_000_000;
+
+    /**
      * @notice Emitted during Sunrise when Bean mints are shipped through active routes.
      * @param recipient The receiver.
      * @param receivedAmount The amount of Bean successfully received and processed.
      * @param data The data the Bean were received with. Optional.
      */
     event Receipt(ShipmentRecipient indexed recipient, uint256 receivedAmount, bytes data);
+
+    /**
+     * @notice Emitted during Sunrise when a repayment contract could not receive its shipment.
+     * The Bean are burned. The repayment contract still owes them, so later shipments pay them.
+     * @param recipient The receiver.
+     * @param burnedAmount The amount of Bean burned.
+     * @param data The data of the shipment route.
+     */
+    event ShipmentBurned(ShipmentRecipient indexed recipient, uint256 burnedAmount, bytes data);
+
+    /// @dev The Sunrise has too little gas left to give a receiver RECEIVE_GAS.
+    error InsufficientReceiveGas();
 
     /**
      * @notice General entry point to receive Bean at a given component of the system.
@@ -77,6 +101,10 @@ library LibReceiving {
      */
     function siloReceive(uint256 shipmentAmount, bytes memory) private {
         AppStorage storage s = LibAppStorage.diamondStorage();
+
+        // Reconcile any legacy empty-Silo residual Roots before adding Earned Stalk so stale
+        // pre-reset Roots cannot capture the incoming shipment.
+        LibSilo.resetEmptySiloRootsIfNeeded();
 
         // `s.earnedBeans` is an accounting mechanism that tracks the total number
         // of Earned Bean that are claimable by Stalkholders. When claimed via `plant()`,
@@ -155,8 +183,11 @@ library LibReceiving {
     }
 
     /**
-     * @notice Receive bean at the target contract and perfroms an external call to update target contract state.
-     * @dev Does not revert on failure to prevent sunrise from failing but skips transfer if call fails.
+     * @notice Receive Bean at a repayment contract, which first updates its own accounting.
+     * @dev Does not revert if the receiver fails, so that a receiver cannot stop the Sunrise. The
+     * Bean are then burned: they are already minted, and nothing else accounts for them. A failed
+     * call changes nothing at the receiver, so the receiver reports the same remaining debt to the
+     * ShipmentPlanner next Season. The other shipments of this Sunrise do not change.
      * @param shipmentAmount Amount of Bean to receive.
      * @param shipmentData ABI encoded address of the target contract.
      * @param selector The selector of the function to call on the target contract.
@@ -168,22 +199,36 @@ library LibReceiving {
         bytes4 selector,
         ShipmentRecipient recipient
     ) private {
-        AppStorage storage s = LibAppStorage.diamondStorage();
+        address bean = LibAppStorage.diamondStorage().sys.bean;
         // target is always the first parameter in the data
         address target = abi.decode(shipmentData, (address));
 
-        // send and update the state of the target contract to account for the newly received beans
-        (bool success, ) = target.call(abi.encodeWithSelector(selector, shipmentAmount));
-        if (success) {
+        // update the state of the target contract to account for the newly received beans
+        if (callReceiver(target, abi.encodeWithSelector(selector, shipmentAmount))) {
             // transfer the shipment amount to the target contract
-            LibTransfer.sendToken(
-                IERC20(s.sys.bean),
-                shipmentAmount,
-                target,
-                LibTransfer.To.EXTERNAL
-            );
+            LibTransfer.sendToken(IERC20(bean), shipmentAmount, target, LibTransfer.To.EXTERNAL);
             // Confirm successful receipt.
             emit Receipt(recipient, shipmentAmount, shipmentData);
+        } else {
+            IBean(bean).burn(shipmentAmount);
+            emit ShipmentBurned(recipient, shipmentAmount, shipmentData);
+        }
+    }
+
+    /**
+     * @notice Calls a receiver with exactly RECEIVE_GAS, and ignores the data it returns.
+     * @dev Reverts if less gas is left: the EVM would pass on 63/64 of the rest without an error,
+     * and the caller of Sunrise would decide whether the receiver fails.
+     * @return success False if the receiver reverts, runs out of gas or has no code.
+     */
+    function callReceiver(address target, bytes memory input) private returns (bool success) {
+        // A call to an address without code succeeds, but does not account for the Bean.
+        if (target.code.length == 0) return false;
+        // 10,000 is more than what runs between this check and the call.
+        if (gasleft() < RECEIVE_GAS + RECEIVE_GAS / 63 + 10_000) revert InsufficientReceiveGas();
+        // Does not copy the returned data: its size is up to the receiver, its cost is ours.
+        assembly ("memory-safe") {
+            success := call(RECEIVE_GAS, target, 0, add(input, 32), mload(input), 0, 0)
         }
     }
 }

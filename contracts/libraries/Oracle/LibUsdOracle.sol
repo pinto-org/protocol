@@ -133,6 +133,8 @@ library LibUsdOracle {
                     : uint128(10 ** tokenDecimals)
             );
 
+            if (tokenPrice == 0) return 0;
+
             // call chainlink oracle from the OracleImplmentation contract
             Implementation memory chainlinkOracle = s.sys.oracleImplementation[chainlinkToken];
 

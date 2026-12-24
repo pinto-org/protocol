@@ -20,6 +20,7 @@ import {IBeanstalk} from "contracts/interfaces/IBeanstalk.sol";
 import {Gauge} from "contracts/beanstalk/storage/System.sol";
 import {IGaugeFacet} from "contracts/beanstalk/facets/sun/GaugeFacet.sol";
 import {LibGaugeHelpers} from "contracts/libraries/Gauge/LibGaugeHelpers.sol";
+import {LibWeather} from "contracts/libraries/Sun/LibWeather.sol";
 import {GaugeId} from "contracts/beanstalk/storage/System.sol";
 
 /**
@@ -139,18 +140,7 @@ abstract contract Sun is Oracle, Distribution {
         uint256 soilAmount,
         Decimal.D256 memory podRate
     ) internal view returns (uint256) {
-        // determine pod rate scalar as a function of podRate.
-        uint256 podRateScalar = LibGaugeHelpers.linearInterpolation(
-            podRate.value,
-            false, // when podRate increases, the scalar decreases
-            s.sys.evaluationParameters.podRateLowerBound,
-            s.sys.evaluationParameters.podRateUpperBound,
-            s.sys.evaluationParameters.soilCoefficientHigh,
-            s.sys.evaluationParameters.soilCoefficientLow
-        );
-
-        // soilAmount * podRateScalar
-        return Math.mulDiv(soilAmount, podRateScalar, C.PRECISION);
+        return LibWeather.scaleSoilAbovePeg(soilAmount, podRate);
     }
 
     /**
@@ -162,45 +152,7 @@ abstract contract Sun is Oracle, Distribution {
         uint256 soilAmount,
         Decimal.D256 memory lpToSupplyRatio
     ) internal view returns (uint256) {
-        // If soilAmount is 0, return 0 directly
-        if (soilAmount == 0) return 0;
-
-        Decimal.D256 memory scalar = Decimal.ratio(
-            s.sys.extEvaluationParameters.belowPegSoilL2SRScalar,
-            1e6
-        );
-
-        // Minimum of 1% of soilAmount.
-        Decimal.D256 memory scaledL2SR = lpToSupplyRatio.mul(scalar);
-        if (scaledL2SR.greaterThanOrEqualTo(Decimal.ratio(99, 100))) {
-            scaledL2SR = Decimal.ratio(99, 100);
-        }
-
-        // (1 - L2SR * scalar) * soilAmount
-        uint256 scaledAmount = Decimal
-            .one()
-            .sub(scaledL2SR)
-            .mul(Decimal.from(soilAmount))
-            .asUint256();
-
-        // Scale by 1 hour (in seconds) / soilDistributionPeriod to distribute soil availability over the target distribution period
-        scaledAmount = Math.mulDiv(
-            scaledAmount,
-            3600,
-            s.sys.extEvaluationParameters.soilDistributionPeriod
-        );
-
-        // Apply cultivationFactor scaling (cultivationFactor is a percentage with 6 decimal places, where 100e6 = 100%)
-        uint256 cultivationFactor = abi.decode(
-            LibGaugeHelpers.getGaugeValue(GaugeId.CULTIVATION_FACTOR),
-            (uint256)
-        );
-
-        return
-            Math.max(
-                Math.mulDiv(scaledAmount, cultivationFactor, 100e6),
-                s.sys.extEvaluationParameters.minSoilIssuance
-            );
+        return LibWeather.scaleSoilBelowPeg(soilAmount, lpToSupplyRatio);
     }
 
     /**

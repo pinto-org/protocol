@@ -27,4 +27,16 @@ contract SeasonTest is TestHelper {
             previousReward = reward;
         }
     }
+
+    function test_tenPintoReleaseRewardKeepsLatenessScheduleAndCap() public {
+        AppStorage storage s = LibAppStorage.diamondStorage();
+        s.sys.evaluationParameters.baseReward = 10e6;
+        assertEq(LibIncentive.determineReward(0), 10e6);
+        assertEq(LibIncentive.determineReward(1), 10_201_000);
+        assertEq(LibIncentive.determineReward(2), 10_201_000);
+        assertEq(LibIncentive.determineReward(30), 13_478_490);
+        assertEq(LibIncentive.determineReward(300), 197_884_660);
+        assertEq(LibIncentive.determineReward(1500), 197_884_660);
+        assertEq(LibIncentive.determineReward(type(uint256).max), 197_884_660);
+    }
 }

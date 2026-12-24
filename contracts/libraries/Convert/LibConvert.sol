@@ -3,6 +3,7 @@
 pragma solidity ^0.8.20;
 
 import {LibRedundantMath256} from "contracts/libraries/Math/LibRedundantMath256.sol";
+import {LibConvertCapacity} from "./LibConvertCapacity.sol";
 import {LibLambdaConvert} from "./LibLambdaConvert.sol";
 import {LibConvertData} from "./LibConvertData.sol";
 import {LibWellConvert, LibWhitelistedTokens} from "./LibWellConvert.sol";
@@ -15,10 +16,11 @@ import {LibSilo} from "contracts/libraries/Silo/LibSilo.sol";
 import {LibGerminate} from "contracts/libraries/Silo/LibGerminate.sol";
 import {LibGaugeHelpers} from "contracts/libraries/Gauge/LibGaugeHelpers.sol";
 import {LibTokenSilo} from "contracts/libraries/Silo/LibTokenSilo.sol";
-import {GerminationSide, GaugeId, ConvertCapacity} from "contracts/beanstalk/storage/System.sol";
+import {GerminationSide, GaugeId} from "contracts/beanstalk/storage/System.sol";
 import {LibBytes} from "contracts/libraries/LibBytes.sol";
 import {IBeanstalkWellFunction} from "contracts/interfaces/basin/IBeanstalkWellFunction.sol";
 import {IWell, Call} from "contracts/interfaces/basin/IWell.sol";
+import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
 import {SafeCast} from "@openzeppelin/contracts/utils/math/SafeCast.sol";
 
 /**
@@ -50,13 +52,12 @@ library LibConvert {
         uint256[] bdvsRemoved;
         uint256[] stalksRemoved;
         uint256[] depositIds;
+        uint256 roundingSurplus;
     }
 
-    /**
-     * @param shadowOverallDeltaB Post-convert overall deltaB anchored to the capped baseline
-     * rather than raw spot values. Captures only the spot change caused by the convert,
-     * so pre-existing spot manipulation is neutralized.
-     */
+    /// @notice The deltaB of the Wells before and after a convert, at the LP supply before it. See
+    /// {ConvertGettersFacet.calculateStalkPenalty}.
+    /// @param shadowOverallDeltaB Not used.
     struct DeltaBStorage {
         int256 beforeInputTokenSpotDeltaB;
         int256 afterInputTokenSpotDeltaB;
@@ -66,20 +67,10 @@ library LibConvert {
         int256 shadowOverallDeltaB;
     }
 
-    struct PenaltyData {
-        uint256 inputToken;
-        uint256 outputToken;
-        uint256 overall;
-    }
-
-    struct StalkPenaltyData {
-        PenaltyData directionOfPeg;
-        PenaltyData againstPeg;
-        PenaltyData capacity;
-        uint256 higherAmountAgainstPeg;
-        uint256 convertCapacityPenalty;
-    }
-
+    /**
+     * @param freshAmount Output that is deposited as new, germinating principal.
+     * @param freshBdv The BDV of `freshAmount`.
+     */
     struct ConvertParams {
         address toToken;
         address fromToken;
@@ -88,6 +79,9 @@ library LibConvert {
         address account;
         bool decreaseBDV;
         bool shouldNotGerminate;
+        uint256 roundingSurplus;
+        uint256 freshAmount;
+        uint256 freshBdv;
     }
 
     /**
@@ -189,242 +183,7 @@ library LibConvert {
         revert("Convert: Tokens not supported");
     }
 
-    /**
-     * @notice applies the stalk penalty and updates convert capacity.
-     */
-    function applyStalkPenalty(
-        DeltaBStorage memory dbs,
-        uint256 bdvConverted,
-        uint256 overallConvertCapacity,
-        address inputToken,
-        address outputToken,
-        uint256 fromAmount
-    ) internal returns (uint256 stalkPenaltyBdv) {
-        AppStorage storage s = LibAppStorage.diamondStorage();
-        uint256 overallCapacityDelta;
-        uint256 inputTokenCapacityDelta;
-        uint256 outputTokenCapacityDelta;
-
-        (
-            stalkPenaltyBdv,
-            overallCapacityDelta,
-            inputTokenCapacityDelta,
-            outputTokenCapacityDelta
-        ) = calculateStalkPenalty(
-            dbs,
-            bdvConverted,
-            overallConvertCapacity,
-            inputToken,
-            outputToken,
-            fromAmount
-        );
-
-        // Update penalties in storage.
-        ConvertCapacity storage convertCap = s.sys.convertCapacity[block.number];
-        convertCap.overallConvertCapacityUsed = convertCap.overallConvertCapacityUsed.add(
-            overallCapacityDelta
-        );
-        convertCap.wellConvertCapacityUsed[inputToken] = convertCap
-            .wellConvertCapacityUsed[inputToken]
-            .add(inputTokenCapacityDelta);
-        convertCap.wellConvertCapacityUsed[outputToken] = convertCap
-            .wellConvertCapacityUsed[outputToken]
-            .add(outputTokenCapacityDelta);
-    }
-
     ////// Stalk Penalty Calculations //////
-
-    /**
-     * @notice Calculates the percentStalkPenalty for a given convert.
-     */
-    function calculateStalkPenalty(
-        DeltaBStorage memory dbs,
-        uint256 bdvConverted,
-        uint256 overallConvertCapacity,
-        address inputToken,
-        address outputToken,
-        uint256 fromAmount
-    )
-        internal
-        view
-        returns (
-            uint256 stalkPenaltyBdv,
-            uint256 overallCapacityDelta,
-            uint256 inputTokenCapacityDelta,
-            uint256 outputTokenCapacityDelta
-        )
-    {
-        StalkPenaltyData memory spd;
-
-        spd.directionOfPeg = calculateConvertedTowardsPeg(dbs);
-        spd.againstPeg = calculateAmountAgainstPeg(dbs);
-
-        spd.higherAmountAgainstPeg = max(
-            spd.againstPeg.overall,
-            spd.againstPeg.inputToken.add(spd.againstPeg.outputToken)
-        );
-
-        // Get capacity penalty, target well, and reserves in one call
-        address targetWell;
-        uint256[] memory targetWellReserves;
-        (
-            spd.convertCapacityPenalty,
-            spd.capacity,
-            targetWell,
-            targetWellReserves
-        ) = calculateConvertCapacityPenalty(
-            overallConvertCapacity,
-            spd.directionOfPeg.overall,
-            inputToken,
-            spd.directionOfPeg.inputToken,
-            outputToken,
-            spd.directionOfPeg.outputToken
-        );
-
-        uint256 penaltyAmount = max(spd.higherAmountAgainstPeg, spd.convertCapacityPenalty);
-
-        uint256 pipelineConvertDeltaBImpact = LibDeltaB.calculateMaxDeltaBImpact(
-            inputToken,
-            fromAmount,
-            targetWell,
-            targetWellReserves
-        );
-
-        if (pipelineConvertDeltaBImpact > 0) {
-            // This scales the penalty proportionally to how much of the theoretical max was penalized
-            stalkPenaltyBdv = min(
-                (penaltyAmount * bdvConverted) / pipelineConvertDeltaBImpact,
-                bdvConverted
-            );
-        } else {
-            // L2L/AL2L converts have zero deltaB impact, resulting in zero penalty.
-            stalkPenaltyBdv = 0;
-        }
-
-        return (
-            stalkPenaltyBdv,
-            spd.capacity.overall,
-            spd.capacity.inputToken,
-            spd.capacity.outputToken
-        );
-    }
-
-    /**
-     * @notice Calculates the convert capacity penalty and determines the target well for the conversion.
-     * @param overallCappedDeltaB The capped overall deltaB for all wells
-     * @param overallAmountInDirectionOfPeg The amount deltaB was converted towards peg
-     * @param inputToken Address of the input token
-     * @param inputTokenAmountInDirectionOfPeg The amount deltaB was converted towards peg for the input well
-     * @param outputToken Address of the output token
-     * @param outputTokenAmountInDirectionOfPeg The amount deltaB was converted towards peg for the output well
-     * @return cumulativePenalty The total Convert Capacity penalty, note it can return greater than the BDV converted
-     * @return pdCapacity The capacity deltas for overall, inputToken, and outputToken to add to storage
-     * @return targetWell The well involved in the convert (address(0) for L2L/AL2L converts)
-     * @return targetWellReserves The capped reserves for targetWell (empty for L2L/AL2L converts)
-     */
-    function calculateConvertCapacityPenalty(
-        uint256 overallCappedDeltaB,
-        uint256 overallAmountInDirectionOfPeg,
-        address inputToken,
-        uint256 inputTokenAmountInDirectionOfPeg,
-        address outputToken,
-        uint256 outputTokenAmountInDirectionOfPeg
-    )
-        internal
-        view
-        returns (
-            uint256 cumulativePenalty,
-            PenaltyData memory pdCapacity,
-            address targetWell,
-            uint256[] memory targetWellReserves
-        )
-    {
-        AppStorage storage s = LibAppStorage.diamondStorage();
-
-        ConvertCapacity storage convertCap = s.sys.convertCapacity[block.number];
-
-        // first check overall convert capacity, if none remaining then full penalty for amount in direction of peg
-        if (convertCap.overallConvertCapacityUsed >= overallCappedDeltaB) {
-            cumulativePenalty = overallAmountInDirectionOfPeg;
-        } else if (
-            overallAmountInDirectionOfPeg >
-            overallCappedDeltaB.sub(convertCap.overallConvertCapacityUsed)
-        ) {
-            cumulativePenalty =
-                overallAmountInDirectionOfPeg -
-                overallCappedDeltaB.sub(convertCap.overallConvertCapacityUsed);
-        }
-
-        // Return this convert's capacity usage for caller to add to storage
-        pdCapacity.overall = overallAmountInDirectionOfPeg;
-
-        // Determine target well. For L2L/AL2L (inputToken == outputToken), skip penalty calculation.
-        if (inputToken != outputToken) {
-            if (inputToken == s.sys.bean) {
-                targetWell = outputToken;
-            } else {
-                targetWell = inputToken;
-            }
-
-            // `targetWell` must be a well at this point.
-            (, targetWellReserves) = LibDeltaB.cappedReservesDeltaB(targetWell);
-        }
-
-        // Calculate per-well capacity usage for caller to add to storage
-        if (inputToken != s.sys.bean && inputTokenAmountInDirectionOfPeg > 0) {
-            (cumulativePenalty, pdCapacity.inputToken) = calculatePerWellCapacity(
-                inputToken,
-                inputTokenAmountInDirectionOfPeg,
-                cumulativePenalty,
-                convertCap
-            );
-        }
-
-        if (outputToken != s.sys.bean && outputTokenAmountInDirectionOfPeg > 0) {
-            (cumulativePenalty, pdCapacity.outputToken) = calculatePerWellCapacity(
-                outputToken,
-                outputTokenAmountInDirectionOfPeg,
-                cumulativePenalty,
-                convertCap
-            );
-        }
-    }
-
-    function calculatePerWellCapacity(
-        address wellToken,
-        uint256 amountInDirectionOfPeg,
-        uint256 cumulativePenalty,
-        ConvertCapacity storage convertCap
-    ) internal view returns (uint256, uint256) {
-        (int256 deltaB, ) = LibDeltaB.cappedReservesDeltaB(wellToken);
-        uint256 tokenWellCapacity = abs(deltaB);
-
-        uint256 cumulativeUsed = convertCap.wellConvertCapacityUsed[wellToken].add(
-            amountInDirectionOfPeg
-        );
-        if (cumulativeUsed > tokenWellCapacity) {
-            cumulativePenalty = cumulativePenalty.add(cumulativeUsed.sub(tokenWellCapacity));
-        }
-        // Return this convert's capacity usage for caller to add to storage
-        return (cumulativePenalty, amountInDirectionOfPeg);
-    }
-
-    /**
-     * @notice Performs `calculateAgainstPeg` for the overall, input token, and output token deltaB's.
-     */
-    function calculateAmountAgainstPeg(
-        DeltaBStorage memory dbs
-    ) internal pure returns (PenaltyData memory pd) {
-        pd.overall = calculateAgainstPeg(dbs.cappedOverallDeltaB, dbs.shadowOverallDeltaB);
-        pd.inputToken = calculateAgainstPeg(
-            dbs.beforeInputTokenSpotDeltaB,
-            dbs.afterInputTokenSpotDeltaB
-        );
-        pd.outputToken = calculateAgainstPeg(
-            dbs.beforeOutputTokenSpotDeltaB,
-            dbs.afterOutputTokenSpotDeltaB
-        );
-    }
 
     /**
      * @notice Takes before/after deltaB's and calculates how much was converted against peg.
@@ -446,23 +205,6 @@ library LibConvert {
                 }
             }
         }
-    }
-
-    /**
-     * @notice Performs `calculateTowardsPeg` for the overall, input token, and output token deltaB's.
-     */
-    function calculateConvertedTowardsPeg(
-        DeltaBStorage memory dbs
-    ) internal pure returns (PenaltyData memory pd) {
-        pd.overall = calculateTowardsPeg(dbs.cappedOverallDeltaB, dbs.shadowOverallDeltaB);
-        pd.inputToken = calculateTowardsPeg(
-            dbs.beforeInputTokenSpotDeltaB,
-            dbs.afterInputTokenSpotDeltaB
-        );
-        pd.outputToken = calculateTowardsPeg(
-            dbs.beforeOutputTokenSpotDeltaB,
-            dbs.afterOutputTokenSpotDeltaB
-        );
     }
 
     /**
@@ -518,9 +260,8 @@ library LibConvert {
         }
     }
 
-    /**
-     * @notice applies the stalk modifiers to a user's grown stalk and redeposits the converted tokens.
-     */
+    /// @notice Apply Stalk modifiers to a Pipeline conversion and deposit the output.
+    /// @dev Pipeline output does not establish eligibility for the Convert Up bonus.
     function applyStalkModifiersAndDeposit(
         ConvertParams memory cp,
         uint256 toBdv,
@@ -529,32 +270,121 @@ library LibConvert {
         int256 grownStalkSlippage,
         uint256 deltaRainRoots
     ) external returns (uint256 newGrownStalk, int96 newStem) {
-        // apply convert penalty/bonus on grown stalk
-        newGrownStalk = applyStalkModifiers(
-            cp.fromToken,
-            cp.toToken,
-            cp.account,
-            toBdv,
-            grownStalk,
-            cp.fromAmount
-        );
+        return
+            _applyStalkModifiersAndDeposit(
+                cp,
+                toBdv,
+                initialGrownStalk,
+                grownStalk,
+                grownStalkSlippage,
+                deltaRainRoots,
+                false,
+                false
+            );
+    }
 
-        // check for stalk slippage
+    /// @notice Apply Stalk modifiers after the protocol executes a direct conversion, optionally
+    /// preserving maturity for same-token updates that mint no new base Stalk.
+    function applyDirectConvertStalkModifiersAndDeposit(
+        ConvertParams memory cp,
+        uint256 toBdv,
+        uint256 initialGrownStalk,
+        uint256 grownStalk,
+        int256 grownStalkSlippage,
+        uint256 deltaRainRoots,
+        bool preserveMaturity
+    ) external returns (uint256 newGrownStalk, int96 newStem) {
+        return
+            _applyStalkModifiersAndDeposit(
+                cp,
+                toBdv,
+                initialGrownStalk,
+                grownStalk,
+                grownStalkSlippage,
+                deltaRainRoots,
+                true,
+                preserveMaturity
+            );
+    }
+
+    function _applyStalkModifiersAndDeposit(
+        ConvertParams memory cp,
+        uint256 toBdv,
+        uint256 initialGrownStalk,
+        uint256 grownStalk,
+        int256 grownStalkSlippage,
+        uint256 deltaRainRoots,
+        bool allowConvertUpBonus,
+        bool preserveMaturity
+    ) private returns (uint256 newGrownStalk, int96 newStem) {
+        // apply convert penalty/bonus on grown stalk
+        newGrownStalk = applyStalkModifiers(cp, toBdv, grownStalk, allowConvertUpBonus);
+
+        // check for stalk slippage (exact input Grown vs exact output Grown)
         checkGrownStalkSlippage(newGrownStalk, initialGrownStalk, grownStalkSlippage);
 
-        newStem = _depositTokensForConvert(
-            cp.toToken,
-            cp.toAmount,
+        newStem = _depositConvertedTokens(
+            cp,
             toBdv,
             newGrownStalk,
             deltaRainRoots,
-            cp.account
+            preserveMaturity
         );
+    }
+
+    function _depositConvertedTokens(
+        ConvertParams memory cp,
+        uint256 toBdv,
+        uint256 newGrownStalk,
+        uint256 deltaRainRoots,
+        bool preserveMaturity
+    ) private returns (int96) {
+        return
+            preserveMaturity
+                ? _depositMatureTokensForConvert(
+                    cp.toToken,
+                    cp.toAmount,
+                    toBdv,
+                    newGrownStalk,
+                    deltaRainRoots,
+                    cp.roundingSurplus,
+                    cp.account
+                )
+                : _depositTokensForConvert(
+                    cp.toToken,
+                    cp.toAmount,
+                    toBdv,
+                    newGrownStalk,
+                    deltaRainRoots,
+                    cp.roundingSurplus,
+                    cp.account
+                );
+    }
+
+    /**
+     * @notice Deposits convert output that no removed BDV backs, at the stem tip. It germinates like
+     * any new deposit and carries no Grown Stalk.
+     */
+    function depositFreshOutput(
+        address account,
+        address token,
+        uint256 amount,
+        uint256 bdv
+    ) internal returns (int96 stem) {
+        stem = LibTokenSilo.stemTipForToken(token);
+        (uint256 stalk, GerminationSide side) = LibTokenSilo.depositWithBDV(
+            account,
+            token,
+            stem,
+            amount,
+            bdv
+        );
+        LibSilo.mintGerminatingStalk(account, SafeCast.toUint128(stalk), side);
     }
 
     /**
      * @notice removes the deposits from user and returns the
-     * grown stalk and bdv removed.
+     * exact grown stalk, bdv, rain roots, and split-rounding surplus removed.
      *
      * @dev if a user inputs a stem of a deposit that is `germinating`,
      * the function will omit that deposit. This is due to the fact that
@@ -566,21 +396,17 @@ library LibConvert {
         uint256[] memory amounts,
         uint256 maxTokens,
         address user
-    ) internal returns (uint256, uint256, uint256) {
+    ) internal returns (uint256, uint256, uint256, uint256) {
         require(stems.length == amounts.length, "Convert: stems, amounts are diff lengths.");
 
         AssetsRemovedConvert memory a;
-        uint256 i = 0;
-        uint256 stalkIssuedPerBdv;
 
         // a bracket is included here to avoid the "stack too deep" error.
         {
+            uint256 i = 0;
             a.bdvsRemoved = new uint256[](stems.length);
             a.stalksRemoved = new uint256[](stems.length);
             a.depositIds = new uint256[](stems.length);
-
-            // calculated here to avoid stack too deep error.
-            stalkIssuedPerBdv = LibTokenSilo.stalkIssuedPerBdv(token);
 
             // get germinating stem and stemTip for the token
             LibGerminate.GermStem memory germStem = LibGerminate.getGerminatingStem(token);
@@ -597,18 +423,11 @@ library LibConvert {
                     amounts[i] = maxTokens.sub(a.active.tokens);
                 }
 
-                a.bdvsRemoved[i] = LibTokenSilo.removeDepositFromAccount(
-                    user,
-                    token,
-                    stems[i],
-                    amounts[i]
-                );
+                uint256 crateSurplus;
+                (a.bdvsRemoved[i], a.stalksRemoved[i], crateSurplus) = LibTokenSilo
+                    .removeDepositWithGrownStalk(user, token, stems[i], amounts[i]);
+                a.roundingSurplus = a.roundingSurplus.add(crateSurplus);
 
-                a.stalksRemoved[i] = LibSilo.stalkReward(
-                    stems[i],
-                    germStem.stemTip,
-                    SafeCast.toUint128(a.bdvsRemoved[i])
-                );
                 a.active.stalk = a.active.stalk.add(a.stalksRemoved[i]);
 
                 a.active.tokens = a.active.tokens.add(amounts[i]);
@@ -637,12 +456,24 @@ library LibConvert {
         LibTokenSilo.decrementTotalDeposited(token, a.active.tokens, a.active.bdv);
 
         // all deposits converted are not germinating.
-        (, uint256 deltaRainRoots) = LibSilo.burnActiveStalk(
-            user,
-            a.active.stalk.add(a.active.bdv.mul(stalkIssuedPerBdv))
-        );
+        // Burn exact active stalk (including any split-rounding surplus) and return both exact
+        // Grown Stalk and roundingSurplus separately so Convert slippage checks compare exact
+        // Grown Stalk while output deposit settlement carries roundingSurplus forward.
+        uint256 deltaRainRoots = _burnConvertedStalk(user, token, a.active.stalk, a.active.bdv);
 
-        return (a.active.stalk, a.active.bdv, deltaRainRoots);
+        return (a.active.stalk, a.active.bdv, deltaRainRoots, a.roundingSurplus);
+    }
+
+    function _burnConvertedStalk(
+        address user,
+        address token,
+        uint256 grownStalk,
+        uint256 bdv
+    ) private returns (uint256 deltaRainRoots) {
+        (, deltaRainRoots) = LibSilo.burnActiveStalk(
+            user,
+            grownStalk.add(bdv.mul(LibTokenSilo.stalkIssuedPerBdv(token)))
+        );
     }
 
     function _depositTokensForConvert(
@@ -651,6 +482,18 @@ library LibConvert {
         uint256 bdv,
         uint256 grownStalk,
         uint256 deltaRainRoots,
+        address user
+    ) internal returns (int96 stem) {
+        return _depositTokensForConvert(token, amount, bdv, grownStalk, deltaRainRoots, 0, user);
+    }
+
+    function _depositTokensForConvert(
+        address token,
+        uint256 amount,
+        uint256 bdv,
+        uint256 grownStalk,
+        uint256 deltaRainRoots,
+        uint256 roundingSurplus,
         address user
     ) internal returns (int96 stem) {
         require(bdv > 0 && amount > 0, "Convert: BDV or amount is 0.");
@@ -666,12 +509,11 @@ library LibConvert {
         // the rest is active stalk.
         if (side == GerminationSide.NOT_GERMINATING) {
             LibTokenSilo.incrementTotalDeposited(token, amount, bdv);
-            LibSilo.mintActiveStalk(
+            _mintStalkAndRestoreRainRoots(
                 user,
-                bdv.mul(LibTokenSilo.stalkIssuedPerBdv(token)).add(grownStalk)
+                bdv.mul(LibTokenSilo.stalkIssuedPerBdv(token)).add(grownStalk),
+                deltaRainRoots
             );
-            // if needed, credit previously burned rain roots from withdrawal to the user.
-            if (deltaRainRoots > 0) LibSilo.mintRainRoots(user, deltaRainRoots);
         } else {
             LibTokenSilo.incrementTotalGerminating(token, amount, bdv, side);
             // safeCast not needed as stalk is <= max(uint128)
@@ -682,51 +524,131 @@ library LibConvert {
             );
             LibSilo.mintActiveStalk(user, grownStalk);
         }
-        LibTokenSilo.addDepositToAccount(
+        LibTokenSilo.addDepositWithGrownStalk(
             user,
             token,
             stem,
             amount,
             bdv,
+            grownStalk,
+            roundingSurplus,
             LibTokenSilo.Transfer.emitTransferSingle
         );
+    }
+
+    /// @notice Group Convert preserves maturity and exact historical Grown.
+    /// @dev A maturity stem may imply more growth than actually carried. Record
+    /// that difference instead of minting Grown to make the deposit mature.
+    function _depositMatureTokensForConvert(
+        address token,
+        uint256 amount,
+        uint256 bdv,
+        uint256 grownStalk,
+        uint256 deltaRainRoots,
+        address user
+    ) internal returns (int96 stem) {
+        return
+            _depositMatureTokensForConvert(token, amount, bdv, grownStalk, deltaRainRoots, 0, user);
+    }
+
+    function _depositMatureTokensForConvert(
+        address token,
+        uint256 amount,
+        uint256 bdv,
+        uint256 grownStalk,
+        uint256 deltaRainRoots,
+        uint256 roundingSurplus,
+        address user
+    ) internal returns (int96 stem) {
+        require(bdv > 0 && amount > 0, "Convert: BDV or amount is 0.");
+        (stem, ) = LibTokenSilo.calculateStemForTokenFromGrownStalk(token, grownStalk, bdv);
+        int96 matureStem = LibGerminate.getHighestNonGerminatingStem(token);
+        if (stem > matureStem) stem = matureStem;
+        LibTokenSilo.incrementTotalDeposited(token, amount, bdv);
+        _mintStalkAndRestoreRainRoots(
+            user,
+            bdv.mul(LibTokenSilo.stalkIssuedPerBdv(token)).add(grownStalk),
+            deltaRainRoots
+        );
+        LibTokenSilo.addDepositWithGrownStalk(
+            user,
+            token,
+            stem,
+            amount,
+            bdv,
+            grownStalk,
+            roundingSurplus,
+            LibTokenSilo.Transfer.emitTransferSingle
+        );
+    }
+
+    /**
+     * @notice Scales Rain Roots removed by a Convert to the share of input BDV the output retains.
+     * @dev Rain entitlement follows principal, not Grown Stalk: a Stalk penalty on Grown does not
+     * reduce it, while output that keeps only part of the input BDV keeps only that part.
+     * Output BDV above the input does not add entitlement. Used by Pipeline Convert, where
+     * arbitrary calls can return input value to the caller.
+     */
+    function scaleRainRoots(
+        uint256 removedRainRoots,
+        uint256 fromBdv,
+        uint256 toBdv
+    ) internal pure returns (uint256) {
+        if (removedRainRoots == 0 || toBdv >= fromBdv) return removedRainRoots;
+        return (removedRainRoots * toBdv) / fromBdv;
+    }
+
+    function _mintStalkAndRestoreRainRoots(
+        address user,
+        uint256 stalk,
+        uint256 removedRainRoots
+    ) private {
+        LibSilo.mintActiveStalk(user, stalk);
+        if (removedRainRoots == 0) return;
+        // An account's Rain Roots never exceed its Roots. Any excess stays burned.
+        AppStorage storage s = LibAppStorage.diamondStorage();
+        uint256 roots = s.accts[user].roots;
+        uint256 rainRoots = s.accts[user].sop.rainRoots;
+        uint256 capacity = roots > rainRoots ? roots - rainRoots : 0;
+        uint256 restored = removedRainRoots < capacity ? removedRainRoots : capacity;
+        if (restored > 0) LibSilo.mintRainRoots(user, restored);
     }
 
     ////// Stalk Modifiers //////
 
     /**
      * @notice Applies the penalty/bonus on grown stalk for a convert.
-     * @param inputToken The token being converted from.
-     * @param outputToken The token being converted to.
+     * @param cp The tokens, account and amounts of the convert. See {ConvertParams}.
      * @param toBdv The bdv of the deposit to convert.
      * @param grownStalk The grown stalk of the deposit to convert.
-     * @param fromAmount The amount of the input token being converted (for BEAN -> WELL converts)
+     * @param allowConvertUpBonus Whether the protocol executed the conversion directly.
      * @return newGrownStalk The new grown stalk to assign the deposit, after applying the penalty/bonus.
      */
     function applyStalkModifiers(
-        address inputToken,
-        address outputToken,
-        address account,
+        ConvertParams memory cp,
         uint256 toBdv,
         uint256 grownStalk,
-        uint256 fromAmount
+        bool allowConvertUpBonus
     ) internal returns (uint256 newGrownStalk) {
         AppStorage storage s = LibAppStorage.diamondStorage();
         // penalty down for BEAN -> WELL
-        if (inputToken == s.sys.bean && outputToken.isWell()) {
+        if (cp.fromToken == s.sys.bean && cp.toToken.isWell()) {
             uint256 grownStalkLost;
             (newGrownStalk, grownStalkLost) = downPenalizedGrownStalk(
-                outputToken,
+                cp.toToken,
                 toBdv,
                 grownStalk,
-                fromAmount
+                cp.fromAmount
             );
+            // Counts all Beans converted. A Pipeline convert can hide what it adds to the Well, or bring the
+            // LP from elsewhere. It is charged for what it converts, and so are many small ones.
+            LibConvertCapacity.addBeans(cp.toToken, cp.fromAmount, grownStalk, toBdv);
             if (grownStalkLost > 0) {
-                emit ConvertDownPenalty(account, grownStalkLost, newGrownStalk);
+                emit ConvertDownPenalty(cp.account, grownStalkLost, newGrownStalk);
             }
             return newGrownStalk;
-        } else if (inputToken.isWell() && outputToken == s.sys.bean) {
-            // bonus up for WELL -> BEAN
+        } else if (allowConvertUpBonus && cp.fromToken.isWell() && cp.toToken == s.sys.bean) {
+            // Bonus Up for a protocol-executed Well redemption.
             (uint256 bdvCapacityUsed, uint256 grownStalkGained) = stalkBonus(toBdv, grownStalk);
 
             if (bdvCapacityUsed > 0) {
@@ -736,7 +658,7 @@ library LibConvert {
                     // update the grown stalk by the amount of grown stalk gained
                     newGrownStalk += grownStalk + grownStalkGained;
                     emit ConvertUpBonus(
-                        account,
+                        cp.account,
                         grownStalkGained,
                         newGrownStalk,
                         bdvCapacityUsed,
@@ -746,7 +668,7 @@ library LibConvert {
                 }
             }
         }
-        // if the convert is not a BEAN -> WELL or WELL -> BEAN, return the grown stalk as is.
+        // Conversions without an applicable modifier carry the resulting Grown Stalk forward.
         return grownStalk;
     }
 
@@ -851,36 +773,27 @@ library LibConvert {
 
         Call memory wellFunction = IWell(well).wellFunction();
 
-        // increment the amount of beans in reserves by the amount of beans that would be added to liquidity.
-        uint256[] memory reservesAfterAmount = new uint256[](instantReserves.length);
-        uint256 tokenIndex = beanIndex == 0 ? 1 : 0;
-
-        reservesAfterAmount[beanIndex] = instantReserves[beanIndex] + amount;
-        reservesAfterAmount[tokenIndex] = instantReserves[tokenIndex];
-
         // used to check if the price prior to the convert is higher/lower than the target price.
         uint256 beansAtRate = IBeanstalkWellFunction(wellFunction.target)
             .calcReserveAtRatioLiquidity(instantReserves, beanIndex, ratios, wellFunction.data);
 
-        // if the reserves `before` the convert is higher than the beans reserves at `rate`,
-        // it means the price `before` the convert is lower than `rate`.
-        // independent of the amount converted, the price will always be lower than `rate`.
-        if (instantReserves[beanIndex] > beansAtRate) {
-            return (false, amount);
-        } else {
-            // reserves `before` the convert is lower than the beans reserves at `rate`.
-            // the price `before` the convert is higher than `rate`.
+        // Account for earlier down-converts that the EMA does not include yet.
+        uint256 beforeBeans = instantReserves[beanIndex] + LibConvertCapacity.beansNotInEma(well);
+        uint256 afterBeans = beforeBeans + amount;
 
-            if (reservesAfterAmount[beanIndex] < beansAtRate) {
-                // if the reserves `after` the convert is lower than the beans reserves at `rate`,
-                // it means the price `after` the convert is higher than `rate`.
-                return (true, 0);
-            } else {
-                // if the reserves `after` the convert is higher than the beans reserves at `rate`,
-                // it means the price `after` the convert is lower than `rate`.
-                // then the amount of beans over the rate is the difference between the beans reserves at `rate` and the reserves after the convert.
-                return (false, reservesAfterAmount[beanIndex] - beansAtRate);
-            }
+        // if the reserves `before` the convert is >= the beans reserves at `rate`,
+        // it means the price `before` the convert is <= `rate`.
+        // independent of the amount converted, the entire convert is at or below `rate`.
+        if (beforeBeans >= beansAtRate) {
+            return (false, amount);
+        } else if (afterBeans < beansAtRate) {
+            // if the reserves `after` the convert is lower than the beans reserves at `rate`,
+            // it means the price `after` the convert is higher than `rate`.
+            return (true, 0);
+        } else {
+            // if the reserves `after` the convert is >= the beans reserves at `rate`,
+            // the amount of beans over the rate is the difference between afterBeans and beansAtRate.
+            return (false, afterBeans - beansAtRate);
         }
     }
 
@@ -937,7 +850,8 @@ library LibConvert {
             // this is equivalent to converting a deposit with >=5 stalk and 2.5 bdv.
             // thus, to prevent the ability for other users to limit others from converting,
             // we recalculate the effective bdv that was used to deduct from the bonus capacity.
-            bdvWithBonus = grownStalkGained / gv.bonusStalkPerBdv;
+            // Round up so totalGrownStalkAwarded <= bdvCapacityUsed * bonusStalkPerBdv.
+            bdvWithBonus = Math.ceilDiv(grownStalkGained, gv.bonusStalkPerBdv);
         }
         return (bdvWithBonus, grownStalkGained);
     }

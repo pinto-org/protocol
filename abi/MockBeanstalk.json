@@ -2408,11 +2408,6 @@
   {
     "inputs": [
       {
-        "internalType": "address",
-        "name": "account",
-        "type": "address"
-      },
-      {
         "internalType": "uint256",
         "name": "fieldId",
         "type": "uint256"
@@ -3085,7 +3080,7 @@
         "type": "uint256"
       }
     ],
-    "stateMutability": "nonpayable",
+    "stateMutability": "payable",
     "type": "function"
   },
   {
@@ -3215,6 +3210,11 @@
     ],
     "stateMutability": "view",
     "type": "function"
+  },
+  {
+    "inputs": [],
+    "name": "MathOverflowedMulDiv",
+    "type": "error"
   },
   {
     "anonymous": false,
@@ -4381,6 +4381,11 @@
     "type": "function"
   },
   {
+    "inputs": [],
+    "name": "AutoConvertAdmissionInvalid",
+    "type": "error"
+  },
+  {
     "inputs": [
       {
         "internalType": "uint8",
@@ -5517,6 +5522,742 @@
     "inputs": [
       {
         "internalType": "address",
+        "name": "token",
+        "type": "address"
+      },
+      {
+        "internalType": "bytes4",
+        "name": "selector",
+        "type": "bytes4"
+      },
+      {
+        "internalType": "uint48",
+        "name": "stalkIssuedPerBdv",
+        "type": "uint48"
+      },
+      {
+        "internalType": "uint40",
+        "name": "stalkEarnedPerSeason",
+        "type": "uint40"
+      },
+      {
+        "internalType": "bytes1",
+        "name": "encodeType",
+        "type": "bytes1"
+      },
+      {
+        "internalType": "uint128",
+        "name": "gaugePoints",
+        "type": "uint128"
+      },
+      {
+        "internalType": "uint64",
+        "name": "optimalPercentDepositedBdv",
+        "type": "uint64"
+      },
+      {
+        "components": [
+          {
+            "internalType": "address",
+            "name": "target",
+            "type": "address"
+          },
+          {
+            "internalType": "bytes4",
+            "name": "selector",
+            "type": "bytes4"
+          },
+          {
+            "internalType": "bytes1",
+            "name": "encodeType",
+            "type": "bytes1"
+          },
+          {
+            "internalType": "bytes",
+            "name": "data",
+            "type": "bytes"
+          }
+        ],
+        "internalType": "struct Implementation",
+        "name": "oracleImplementation",
+        "type": "tuple"
+      },
+      {
+        "components": [
+          {
+            "internalType": "address",
+            "name": "target",
+            "type": "address"
+          },
+          {
+            "internalType": "bytes4",
+            "name": "selector",
+            "type": "bytes4"
+          },
+          {
+            "internalType": "bytes1",
+            "name": "encodeType",
+            "type": "bytes1"
+          },
+          {
+            "internalType": "bytes",
+            "name": "data",
+            "type": "bytes"
+          }
+        ],
+        "internalType": "struct Implementation",
+        "name": "gaugePointImplementation",
+        "type": "tuple"
+      },
+      {
+        "components": [
+          {
+            "internalType": "address",
+            "name": "target",
+            "type": "address"
+          },
+          {
+            "internalType": "bytes4",
+            "name": "selector",
+            "type": "bytes4"
+          },
+          {
+            "internalType": "bytes1",
+            "name": "encodeType",
+            "type": "bytes1"
+          },
+          {
+            "internalType": "bytes",
+            "name": "data",
+            "type": "bytes"
+          }
+        ],
+        "internalType": "struct Implementation",
+        "name": "liquidityWeightImplementation",
+        "type": "tuple"
+      },
+      {
+        "internalType": "uint256",
+        "name": "minLp",
+        "type": "uint256"
+      },
+      {
+        "internalType": "uint256",
+        "name": "maxLp",
+        "type": "uint256"
+      }
+    ],
+    "name": "whitelistTokenWithAutoConvertPolicy",
+    "outputs": [],
+    "stateMutability": "payable",
+    "type": "function"
+  },
+  {
+    "inputs": [
+      {
+        "internalType": "int256",
+        "name": "value",
+        "type": "int256"
+      }
+    ],
+    "name": "SafeCastOverflowedIntToUint",
+    "type": "error"
+  },
+  {
+    "inputs": [],
+    "name": "SiloRedemptionAlreadyInitialized",
+    "type": "error"
+  },
+  {
+    "inputs": [],
+    "name": "SiloRedemptionBalanceMismatch",
+    "type": "error"
+  },
+  {
+    "inputs": [],
+    "name": "SiloRedemptionExpired",
+    "type": "error"
+  },
+  {
+    "inputs": [
+      {
+        "internalType": "int96",
+        "name": "stem",
+        "type": "int96"
+      }
+    ],
+    "name": "SiloRedemptionIneligibleDeposit",
+    "type": "error"
+  },
+  {
+    "inputs": [],
+    "name": "SiloRedemptionInvalidBatch",
+    "type": "error"
+  },
+  {
+    "inputs": [],
+    "name": "SiloRedemptionInvalidEmaSeasons",
+    "type": "error"
+  },
+  {
+    "inputs": [
+      {
+        "internalType": "address",
+        "name": "well",
+        "type": "address"
+      }
+    ],
+    "name": "SiloRedemptionInvalidWell",
+    "type": "error"
+  },
+  {
+    "inputs": [],
+    "name": "SiloRedemptionNotInitialized",
+    "type": "error"
+  },
+  {
+    "anonymous": false,
+    "inputs": [
+      {
+        "indexed": true,
+        "internalType": "address",
+        "name": "account",
+        "type": "address"
+      },
+      {
+        "indexed": true,
+        "internalType": "address",
+        "name": "well",
+        "type": "address"
+      },
+      {
+        "indexed": false,
+        "internalType": "uint256",
+        "name": "lpAmount",
+        "type": "uint256"
+      },
+      {
+        "indexed": false,
+        "internalType": "uint256",
+        "name": "pintoAmount",
+        "type": "uint256"
+      },
+      {
+        "indexed": false,
+        "internalType": "enum LibTransfer.To",
+        "name": "mode",
+        "type": "uint8"
+      }
+    ],
+    "name": "SiloDepositsRedeemed",
+    "type": "event"
+  },
+  {
+    "anonymous": false,
+    "inputs": [
+      {
+        "indexed": true,
+        "internalType": "address",
+        "name": "account",
+        "type": "address"
+      },
+      {
+        "indexed": true,
+        "internalType": "address",
+        "name": "well",
+        "type": "address"
+      },
+      {
+        "indexed": true,
+        "internalType": "address",
+        "name": "tokenOut",
+        "type": "address"
+      },
+      {
+        "indexed": false,
+        "internalType": "uint256",
+        "name": "lpAmount",
+        "type": "uint256"
+      },
+      {
+        "indexed": false,
+        "internalType": "uint256",
+        "name": "amountOut",
+        "type": "uint256"
+      },
+      {
+        "indexed": false,
+        "internalType": "enum LibTransfer.To",
+        "name": "mode",
+        "type": "uint8"
+      }
+    ],
+    "name": "SiloDepositsRedeemedToPairedToken",
+    "type": "event"
+  },
+  {
+    "anonymous": false,
+    "inputs": [
+      {
+        "indexed": true,
+        "internalType": "address",
+        "name": "account",
+        "type": "address"
+      },
+      {
+        "indexed": true,
+        "internalType": "address",
+        "name": "well",
+        "type": "address"
+      },
+      {
+        "indexed": true,
+        "internalType": "address",
+        "name": "tokenOut",
+        "type": "address"
+      },
+      {
+        "indexed": false,
+        "internalType": "uint256",
+        "name": "pintoAmount",
+        "type": "uint256"
+      },
+      {
+        "indexed": false,
+        "internalType": "uint256",
+        "name": "amountOut",
+        "type": "uint256"
+      },
+      {
+        "indexed": false,
+        "internalType": "enum LibTransfer.To",
+        "name": "mode",
+        "type": "uint8"
+      }
+    ],
+    "name": "SiloPintoDepositsSwapped",
+    "type": "event"
+  },
+  {
+    "anonymous": false,
+    "inputs": [
+      {
+        "indexed": false,
+        "internalType": "uint16",
+        "name": "seasons",
+        "type": "uint16"
+      }
+    ],
+    "name": "SiloRedemptionEmaConfigured",
+    "type": "event"
+  },
+  {
+    "anonymous": false,
+    "inputs": [
+      {
+        "indexed": true,
+        "internalType": "uint32",
+        "name": "season",
+        "type": "uint32"
+      },
+      {
+        "indexed": false,
+        "internalType": "uint128",
+        "name": "meanScaled",
+        "type": "uint128"
+      },
+      {
+        "indexed": false,
+        "internalType": "uint16",
+        "name": "seasons",
+        "type": "uint16"
+      },
+      {
+        "indexed": false,
+        "internalType": "uint96",
+        "name": "threshold",
+        "type": "uint96"
+      }
+    ],
+    "name": "SiloRedemptionEmaUpdated",
+    "type": "event"
+  },
+  {
+    "anonymous": false,
+    "inputs": [
+      {
+        "indexed": false,
+        "internalType": "uint96",
+        "name": "minGrownStalkPerBdv",
+        "type": "uint96"
+      },
+      {
+        "indexed": false,
+        "internalType": "uint32",
+        "name": "season",
+        "type": "uint32"
+      }
+    ],
+    "name": "SiloRedemptionInitialized",
+    "type": "event"
+  },
+  {
+    "anonymous": false,
+    "inputs": [
+      {
+        "indexed": false,
+        "internalType": "uint256",
+        "name": "germinationSeason",
+        "type": "uint256"
+      },
+      {
+        "indexed": true,
+        "internalType": "address",
+        "name": "token",
+        "type": "address"
+      },
+      {
+        "indexed": false,
+        "internalType": "int256",
+        "name": "deltaAmount",
+        "type": "int256"
+      },
+      {
+        "indexed": false,
+        "internalType": "int256",
+        "name": "deltaBdv",
+        "type": "int256"
+      }
+    ],
+    "name": "TotalGerminatingBalanceChanged",
+    "type": "event"
+  },
+  {
+    "inputs": [
+      {
+        "internalType": "uint16",
+        "name": "seasons",
+        "type": "uint16"
+      }
+    ],
+    "name": "configureSiloRedemptionEma",
+    "outputs": [],
+    "stateMutability": "payable",
+    "type": "function"
+  },
+  {
+    "inputs": [
+      {
+        "internalType": "address",
+        "name": "account",
+        "type": "address"
+      },
+      {
+        "internalType": "address",
+        "name": "well",
+        "type": "address"
+      },
+      {
+        "internalType": "int96[]",
+        "name": "stems",
+        "type": "int96[]"
+      },
+      {
+        "internalType": "uint256[]",
+        "name": "amounts",
+        "type": "uint256[]"
+      }
+    ],
+    "name": "getRedeemDepositsToPairedTokenOut",
+    "outputs": [
+      {
+        "internalType": "address",
+        "name": "tokenOut",
+        "type": "address"
+      },
+      {
+        "internalType": "uint256",
+        "name": "amountOut",
+        "type": "uint256"
+      }
+    ],
+    "stateMutability": "view",
+    "type": "function"
+  },
+  {
+    "inputs": [
+      {
+        "internalType": "address",
+        "name": "account",
+        "type": "address"
+      },
+      {
+        "internalType": "address",
+        "name": "well",
+        "type": "address"
+      },
+      {
+        "internalType": "int96[]",
+        "name": "stems",
+        "type": "int96[]"
+      },
+      {
+        "internalType": "uint256[]",
+        "name": "amounts",
+        "type": "uint256[]"
+      }
+    ],
+    "name": "getRedeemDepositsToPintoOut",
+    "outputs": [
+      {
+        "internalType": "uint256",
+        "name": "pintoAmountOut",
+        "type": "uint256"
+      }
+    ],
+    "stateMutability": "view",
+    "type": "function"
+  },
+  {
+    "inputs": [],
+    "name": "getSiloRedemptionEmaState",
+    "outputs": [
+      {
+        "internalType": "uint128",
+        "name": "meanScaled",
+        "type": "uint128"
+      },
+      {
+        "internalType": "uint16",
+        "name": "activeSeasons",
+        "type": "uint16"
+      },
+      {
+        "internalType": "uint16",
+        "name": "configuredSeasons",
+        "type": "uint16"
+      },
+      {
+        "internalType": "uint32",
+        "name": "lastSeason",
+        "type": "uint32"
+      }
+    ],
+    "stateMutability": "view",
+    "type": "function"
+  },
+  {
+    "inputs": [],
+    "name": "getSiloRedemptionPolicy",
+    "outputs": [
+      {
+        "internalType": "uint96",
+        "name": "minGrownStalkPerBdv",
+        "type": "uint96"
+      },
+      {
+        "internalType": "uint32",
+        "name": "initializedSeason",
+        "type": "uint32"
+      }
+    ],
+    "stateMutability": "view",
+    "type": "function"
+  },
+  {
+    "inputs": [
+      {
+        "internalType": "address",
+        "name": "account",
+        "type": "address"
+      },
+      {
+        "internalType": "address",
+        "name": "well",
+        "type": "address"
+      },
+      {
+        "internalType": "int96[]",
+        "name": "stems",
+        "type": "int96[]"
+      },
+      {
+        "internalType": "uint256[]",
+        "name": "amounts",
+        "type": "uint256[]"
+      }
+    ],
+    "name": "getSwapPintoDepositsOut",
+    "outputs": [
+      {
+        "internalType": "address",
+        "name": "tokenOut",
+        "type": "address"
+      },
+      {
+        "internalType": "uint256",
+        "name": "amountOut",
+        "type": "uint256"
+      }
+    ],
+    "stateMutability": "view",
+    "type": "function"
+  },
+  {
+    "inputs": [
+      {
+        "internalType": "address",
+        "name": "well",
+        "type": "address"
+      }
+    ],
+    "name": "isSiloRedemptionWell",
+    "outputs": [
+      {
+        "internalType": "bool",
+        "name": "",
+        "type": "bool"
+      }
+    ],
+    "stateMutability": "view",
+    "type": "function"
+  },
+  {
+    "inputs": [
+      {
+        "internalType": "address",
+        "name": "well",
+        "type": "address"
+      },
+      {
+        "internalType": "int96[]",
+        "name": "stems",
+        "type": "int96[]"
+      },
+      {
+        "internalType": "uint256[]",
+        "name": "amounts",
+        "type": "uint256[]"
+      },
+      {
+        "internalType": "uint256",
+        "name": "minAmountOut",
+        "type": "uint256"
+      },
+      {
+        "internalType": "uint256",
+        "name": "deadline",
+        "type": "uint256"
+      },
+      {
+        "internalType": "enum LibTransfer.To",
+        "name": "mode",
+        "type": "uint8"
+      }
+    ],
+    "name": "redeemDepositsToPairedToken",
+    "outputs": [
+      {
+        "internalType": "uint256",
+        "name": "amountOut",
+        "type": "uint256"
+      }
+    ],
+    "stateMutability": "payable",
+    "type": "function"
+  },
+  {
+    "inputs": [
+      {
+        "internalType": "address",
+        "name": "well",
+        "type": "address"
+      },
+      {
+        "internalType": "int96[]",
+        "name": "stems",
+        "type": "int96[]"
+      },
+      {
+        "internalType": "uint256[]",
+        "name": "amounts",
+        "type": "uint256[]"
+      },
+      {
+        "internalType": "uint256",
+        "name": "minPintoAmountOut",
+        "type": "uint256"
+      },
+      {
+        "internalType": "uint256",
+        "name": "deadline",
+        "type": "uint256"
+      },
+      {
+        "internalType": "enum LibTransfer.To",
+        "name": "mode",
+        "type": "uint8"
+      }
+    ],
+    "name": "redeemDepositsToPinto",
+    "outputs": [
+      {
+        "internalType": "uint256",
+        "name": "pintoAmountOut",
+        "type": "uint256"
+      }
+    ],
+    "stateMutability": "payable",
+    "type": "function"
+  },
+  {
+    "inputs": [
+      {
+        "internalType": "address",
+        "name": "well",
+        "type": "address"
+      },
+      {
+        "internalType": "int96[]",
+        "name": "stems",
+        "type": "int96[]"
+      },
+      {
+        "internalType": "uint256[]",
+        "name": "amounts",
+        "type": "uint256[]"
+      },
+      {
+        "internalType": "uint256",
+        "name": "minAmountOut",
+        "type": "uint256"
+      },
+      {
+        "internalType": "uint256",
+        "name": "deadline",
+        "type": "uint256"
+      },
+      {
+        "internalType": "enum LibTransfer.To",
+        "name": "mode",
+        "type": "uint8"
+      }
+    ],
+    "name": "swapPintoDeposits",
+    "outputs": [
+      {
+        "internalType": "uint256",
+        "name": "amountOut",
+        "type": "uint256"
+      }
+    ],
+    "stateMutability": "payable",
+    "type": "function"
+  },
+  {
+    "inputs": [
+      {
+        "internalType": "address",
         "name": "account",
         "type": "address"
       },
@@ -5993,6 +6734,35 @@
   {
     "inputs": [
       {
+        "internalType": "address",
+        "name": "account",
+        "type": "address"
+      },
+      {
+        "internalType": "address",
+        "name": "token",
+        "type": "address"
+      },
+      {
+        "internalType": "int96",
+        "name": "stem",
+        "type": "int96"
+      }
+    ],
+    "name": "eligibleGrownStalkForDeposit",
+    "outputs": [
+      {
+        "internalType": "uint256",
+        "name": "",
+        "type": "uint256"
+      }
+    ],
+    "stateMutability": "view",
+    "type": "function"
+  },
+  {
+    "inputs": [
+      {
         "internalType": "uint256",
         "name": "depositId",
         "type": "uint256"
@@ -6200,6 +6970,60 @@
         "internalType": "struct SiloGettersFacet.TokenDepositId[]",
         "name": "deposits",
         "type": "tuple[]"
+      }
+    ],
+    "stateMutability": "view",
+    "type": "function"
+  },
+  {
+    "inputs": [
+      {
+        "internalType": "address",
+        "name": "account",
+        "type": "address"
+      },
+      {
+        "internalType": "address",
+        "name": "well",
+        "type": "address"
+      },
+      {
+        "internalType": "uint256",
+        "name": "maxGrown",
+        "type": "uint256"
+      },
+      {
+        "internalType": "uint256",
+        "name": "maxToScan",
+        "type": "uint256"
+      },
+      {
+        "internalType": "uint256",
+        "name": "maxResults",
+        "type": "uint256"
+      }
+    ],
+    "name": "getEligibleRedemptionLpCrates",
+    "outputs": [
+      {
+        "internalType": "int96[]",
+        "name": "stems",
+        "type": "int96[]"
+      },
+      {
+        "internalType": "uint256[]",
+        "name": "amounts",
+        "type": "uint256[]"
+      },
+      {
+        "internalType": "int96[]",
+        "name": "largestStems",
+        "type": "int96[]"
+      },
+      {
+        "internalType": "uint256[]",
+        "name": "largestAmounts",
+        "type": "uint256[]"
       }
     ],
     "stateMutability": "view",
@@ -6628,6 +7452,35 @@
       {
         "internalType": "uint256[]",
         "name": "depositIds",
+        "type": "uint256[]"
+      }
+    ],
+    "stateMutability": "view",
+    "type": "function"
+  },
+  {
+    "inputs": [
+      {
+        "internalType": "address",
+        "name": "account",
+        "type": "address"
+      },
+      {
+        "internalType": "address",
+        "name": "token",
+        "type": "address"
+      },
+      {
+        "internalType": "uint256",
+        "name": "limit",
+        "type": "uint256"
+      }
+    ],
+    "name": "getTokenDepositIdsForAccountPrefix",
+    "outputs": [
+      {
+        "internalType": "uint256[]",
+        "name": "ids",
         "type": "uint256[]"
       }
     ],
@@ -7133,43 +7986,6 @@
       },
       {
         "indexed": false,
-        "internalType": "int96",
-        "name": "stem",
-        "type": "int96"
-      },
-      {
-        "indexed": false,
-        "internalType": "uint256",
-        "name": "amount",
-        "type": "uint256"
-      },
-      {
-        "indexed": false,
-        "internalType": "uint256",
-        "name": "bdv",
-        "type": "uint256"
-      }
-    ],
-    "name": "RemoveDeposit",
-    "type": "event"
-  },
-  {
-    "anonymous": false,
-    "inputs": [
-      {
-        "indexed": true,
-        "internalType": "address",
-        "name": "account",
-        "type": "address"
-      },
-      {
-        "indexed": true,
-        "internalType": "address",
-        "name": "token",
-        "type": "address"
-      },
-      {
-        "indexed": false,
         "internalType": "int96[]",
         "name": "stems",
         "type": "int96[]"
@@ -7194,81 +8010,6 @@
       }
     ],
     "name": "RemoveDeposits",
-    "type": "event"
-  },
-  {
-    "anonymous": false,
-    "inputs": [
-      {
-        "indexed": true,
-        "internalType": "address",
-        "name": "account",
-        "type": "address"
-      },
-      {
-        "indexed": false,
-        "internalType": "int256",
-        "name": "delta",
-        "type": "int256"
-      },
-      {
-        "indexed": false,
-        "internalType": "int256",
-        "name": "deltaRoots",
-        "type": "int256"
-      }
-    ],
-    "name": "StalkBalanceChanged",
-    "type": "event"
-  },
-  {
-    "anonymous": false,
-    "inputs": [
-      {
-        "indexed": false,
-        "internalType": "uint256",
-        "name": "germinationSeason",
-        "type": "uint256"
-      },
-      {
-        "indexed": true,
-        "internalType": "address",
-        "name": "token",
-        "type": "address"
-      },
-      {
-        "indexed": false,
-        "internalType": "int256",
-        "name": "deltaAmount",
-        "type": "int256"
-      },
-      {
-        "indexed": false,
-        "internalType": "int256",
-        "name": "deltaBdv",
-        "type": "int256"
-      }
-    ],
-    "name": "TotalGerminatingBalanceChanged",
-    "type": "event"
-  },
-  {
-    "anonymous": false,
-    "inputs": [
-      {
-        "indexed": false,
-        "internalType": "uint256",
-        "name": "germinationSeason",
-        "type": "uint256"
-      },
-      {
-        "indexed": false,
-        "internalType": "int256",
-        "name": "deltaGerminatingStalk",
-        "type": "int256"
-      }
-    ],
-    "name": "TotalGerminatingStalkChanged",
     "type": "event"
   },
   {
@@ -7408,7 +8149,7 @@
       },
       {
         "internalType": "bytes",
-        "name": "",
+        "name": "data",
         "type": "bytes"
       }
     ],
@@ -7441,7 +8182,7 @@
       },
       {
         "internalType": "bytes",
-        "name": "",
+        "name": "data",
         "type": "bytes"
       }
     ],
@@ -7606,6 +8347,43 @@
     "outputs": [],
     "stateMutability": "payable",
     "type": "function"
+  },
+  {
+    "anonymous": false,
+    "inputs": [
+      {
+        "indexed": true,
+        "internalType": "address",
+        "name": "account",
+        "type": "address"
+      },
+      {
+        "indexed": true,
+        "internalType": "address",
+        "name": "token",
+        "type": "address"
+      },
+      {
+        "indexed": false,
+        "internalType": "int96",
+        "name": "stem",
+        "type": "int96"
+      },
+      {
+        "indexed": false,
+        "internalType": "uint256",
+        "name": "amount",
+        "type": "uint256"
+      },
+      {
+        "indexed": false,
+        "internalType": "uint256",
+        "name": "bdv",
+        "type": "uint256"
+      }
+    ],
+    "name": "AddDeposit",
+    "type": "event"
   },
   {
     "anonymous": false,
@@ -7782,6 +8560,109 @@
         "type": "tuple[]"
       }
     ],
+    "name": "pipelineConvertWithSettlement",
+    "outputs": [
+      {
+        "components": [
+          {
+            "internalType": "int96",
+            "name": "carriedStem",
+            "type": "int96"
+          },
+          {
+            "internalType": "uint256",
+            "name": "carriedAmount",
+            "type": "uint256"
+          },
+          {
+            "internalType": "uint256",
+            "name": "carriedBdv",
+            "type": "uint256"
+          },
+          {
+            "internalType": "int96",
+            "name": "freshStem",
+            "type": "int96"
+          },
+          {
+            "internalType": "uint256",
+            "name": "freshAmount",
+            "type": "uint256"
+          },
+          {
+            "internalType": "uint256",
+            "name": "freshBdv",
+            "type": "uint256"
+          },
+          {
+            "internalType": "uint256",
+            "name": "fromAmount",
+            "type": "uint256"
+          },
+          {
+            "internalType": "uint256",
+            "name": "fromBdv",
+            "type": "uint256"
+          }
+        ],
+        "internalType": "struct PipelineConvertFacet.PipelineSettlement",
+        "name": "settlement",
+        "type": "tuple"
+      }
+    ],
+    "stateMutability": "payable",
+    "type": "function"
+  },
+  {
+    "inputs": [
+      {
+        "internalType": "address",
+        "name": "inputToken",
+        "type": "address"
+      },
+      {
+        "internalType": "int96[]",
+        "name": "stems",
+        "type": "int96[]"
+      },
+      {
+        "internalType": "uint256[]",
+        "name": "amounts",
+        "type": "uint256[]"
+      },
+      {
+        "internalType": "address",
+        "name": "outputToken",
+        "type": "address"
+      },
+      {
+        "internalType": "int256",
+        "name": "grownStalkSlippage",
+        "type": "int256"
+      },
+      {
+        "components": [
+          {
+            "internalType": "address",
+            "name": "target",
+            "type": "address"
+          },
+          {
+            "internalType": "bytes",
+            "name": "callData",
+            "type": "bytes"
+          },
+          {
+            "internalType": "bytes",
+            "name": "clipboard",
+            "type": "bytes"
+          }
+        ],
+        "internalType": "struct AdvancedPipeCall[]",
+        "name": "advancedPipeCalls",
+        "type": "tuple[]"
+      }
+    ],
     "name": "pipelineConvertWithStalkSlippage",
     "outputs": [
       {
@@ -7810,6 +8691,436 @@
         "type": "uint256"
       }
     ],
+    "stateMutability": "payable",
+    "type": "function"
+  },
+  {
+    "inputs": [],
+    "name": "OrderedDepositsAlreadyEnabled",
+    "type": "error"
+  },
+  {
+    "inputs": [
+      {
+        "internalType": "address",
+        "name": "token",
+        "type": "address"
+      }
+    ],
+    "name": "OrderedDepositsBackfillClosed",
+    "type": "error"
+  },
+  {
+    "inputs": [],
+    "name": "OrderedDepositsInvalidToken",
+    "type": "error"
+  },
+  {
+    "inputs": [],
+    "name": "OrderedDepositsInvalidVerification",
+    "type": "error"
+  },
+  {
+    "inputs": [
+      {
+        "internalType": "address",
+        "name": "token",
+        "type": "address"
+      }
+    ],
+    "name": "OrderedDepositsMigrationNotReady",
+    "type": "error"
+  },
+  {
+    "inputs": [],
+    "name": "OrderedDepositsPintoNotIndexed",
+    "type": "error"
+  },
+  {
+    "anonymous": false,
+    "inputs": [
+      {
+        "indexed": true,
+        "internalType": "address",
+        "name": "token",
+        "type": "address"
+      },
+      {
+        "indexed": true,
+        "internalType": "address",
+        "name": "operator",
+        "type": "address"
+      }
+    ],
+    "name": "OrderedDepositBackfillOperatorSet",
+    "type": "event"
+  },
+  {
+    "anonymous": false,
+    "inputs": [
+      {
+        "indexed": true,
+        "internalType": "address",
+        "name": "token",
+        "type": "address"
+      },
+      {
+        "indexed": true,
+        "internalType": "bytes32",
+        "name": "verificationDigest",
+        "type": "bytes32"
+      }
+    ],
+    "name": "OrderedDepositMigrationVerified",
+    "type": "event"
+  },
+  {
+    "anonymous": false,
+    "inputs": [
+      {
+        "indexed": true,
+        "internalType": "address",
+        "name": "token",
+        "type": "address"
+      }
+    ],
+    "name": "OrderedDepositsEnabled",
+    "type": "event"
+  },
+  {
+    "inputs": [
+      {
+        "internalType": "address",
+        "name": "token",
+        "type": "address"
+      }
+    ],
+    "name": "enableOrderedDeposits",
+    "outputs": [],
+    "stateMutability": "payable",
+    "type": "function"
+  },
+  {
+    "inputs": [
+      {
+        "internalType": "address[]",
+        "name": "tokens",
+        "type": "address[]"
+      },
+      {
+        "internalType": "bytes32",
+        "name": "verificationDigest",
+        "type": "bytes32"
+      }
+    ],
+    "name": "finalizeOrderedDepositMigration",
+    "outputs": [],
+    "stateMutability": "payable",
+    "type": "function"
+  },
+  {
+    "inputs": [
+      {
+        "internalType": "address",
+        "name": "token",
+        "type": "address"
+      },
+      {
+        "internalType": "bytes32",
+        "name": "id",
+        "type": "bytes32"
+      }
+    ],
+    "name": "getOrderedDeposit",
+    "outputs": [
+      {
+        "components": [
+          {
+            "internalType": "bytes32",
+            "name": "id",
+            "type": "bytes32"
+          },
+          {
+            "internalType": "bytes32",
+            "name": "previous",
+            "type": "bytes32"
+          },
+          {
+            "internalType": "bytes32",
+            "name": "next",
+            "type": "bytes32"
+          },
+          {
+            "internalType": "address",
+            "name": "account",
+            "type": "address"
+          },
+          {
+            "internalType": "int96",
+            "name": "stem",
+            "type": "int96"
+          },
+          {
+            "internalType": "uint256",
+            "name": "amount",
+            "type": "uint256"
+          },
+          {
+            "internalType": "uint256",
+            "name": "bdv",
+            "type": "uint256"
+          }
+        ],
+        "internalType": "struct IOrderedDeposits.Entry",
+        "name": "",
+        "type": "tuple"
+      }
+    ],
+    "stateMutability": "view",
+    "type": "function"
+  },
+  {
+    "inputs": [
+      {
+        "internalType": "address",
+        "name": "account",
+        "type": "address"
+      },
+      {
+        "internalType": "address",
+        "name": "token",
+        "type": "address"
+      },
+      {
+        "internalType": "int96",
+        "name": "stem",
+        "type": "int96"
+      }
+    ],
+    "name": "getOrderedDepositId",
+    "outputs": [
+      {
+        "internalType": "bytes32",
+        "name": "",
+        "type": "bytes32"
+      }
+    ],
+    "stateMutability": "pure",
+    "type": "function"
+  },
+  {
+    "inputs": [
+      {
+        "internalType": "address",
+        "name": "token",
+        "type": "address"
+      }
+    ],
+    "name": "getOrderedDepositMigration",
+    "outputs": [
+      {
+        "components": [
+          {
+            "internalType": "address",
+            "name": "operator",
+            "type": "address"
+          },
+          {
+            "internalType": "bool",
+            "name": "configured",
+            "type": "bool"
+          },
+          {
+            "internalType": "bool",
+            "name": "verified",
+            "type": "bool"
+          },
+          {
+            "internalType": "bytes32",
+            "name": "verificationDigest",
+            "type": "bytes32"
+          }
+        ],
+        "internalType": "struct IOrderedDeposits.MigrationStatus",
+        "name": "",
+        "type": "tuple"
+      }
+    ],
+    "stateMutability": "view",
+    "type": "function"
+  },
+  {
+    "inputs": [
+      {
+        "internalType": "address",
+        "name": "token",
+        "type": "address"
+      }
+    ],
+    "name": "getOrderedDepositStatus",
+    "outputs": [
+      {
+        "components": [
+          {
+            "internalType": "bool",
+            "name": "enabled",
+            "type": "bool"
+          },
+          {
+            "internalType": "bool",
+            "name": "complete",
+            "type": "bool"
+          },
+          {
+            "internalType": "bytes32",
+            "name": "head",
+            "type": "bytes32"
+          },
+          {
+            "internalType": "bytes32",
+            "name": "tail",
+            "type": "bytes32"
+          },
+          {
+            "internalType": "uint256",
+            "name": "count",
+            "type": "uint256"
+          },
+          {
+            "internalType": "uint256",
+            "name": "indexedAmount",
+            "type": "uint256"
+          },
+          {
+            "internalType": "uint256",
+            "name": "depositedAmount",
+            "type": "uint256"
+          }
+        ],
+        "internalType": "struct IOrderedDeposits.Status",
+        "name": "",
+        "type": "tuple"
+      }
+    ],
+    "stateMutability": "view",
+    "type": "function"
+  },
+  {
+    "inputs": [
+      {
+        "internalType": "address",
+        "name": "token",
+        "type": "address"
+      },
+      {
+        "internalType": "bytes32",
+        "name": "afterId",
+        "type": "bytes32"
+      },
+      {
+        "internalType": "uint256",
+        "name": "limit",
+        "type": "uint256"
+      }
+    ],
+    "name": "getOrderedDeposits",
+    "outputs": [
+      {
+        "components": [
+          {
+            "internalType": "bytes32",
+            "name": "id",
+            "type": "bytes32"
+          },
+          {
+            "internalType": "bytes32",
+            "name": "previous",
+            "type": "bytes32"
+          },
+          {
+            "internalType": "bytes32",
+            "name": "next",
+            "type": "bytes32"
+          },
+          {
+            "internalType": "address",
+            "name": "account",
+            "type": "address"
+          },
+          {
+            "internalType": "int96",
+            "name": "stem",
+            "type": "int96"
+          },
+          {
+            "internalType": "uint256",
+            "name": "amount",
+            "type": "uint256"
+          },
+          {
+            "internalType": "uint256",
+            "name": "bdv",
+            "type": "uint256"
+          }
+        ],
+        "internalType": "struct IOrderedDeposits.Entry[]",
+        "name": "entries",
+        "type": "tuple[]"
+      },
+      {
+        "internalType": "bytes32",
+        "name": "nextAfter",
+        "type": "bytes32"
+      }
+    ],
+    "stateMutability": "view",
+    "type": "function"
+  },
+  {
+    "inputs": [
+      {
+        "internalType": "address",
+        "name": "token",
+        "type": "address"
+      },
+      {
+        "components": [
+          {
+            "internalType": "address",
+            "name": "account",
+            "type": "address"
+          },
+          {
+            "internalType": "int96",
+            "name": "stem",
+            "type": "int96"
+          }
+        ],
+        "internalType": "struct IOrderedDeposits.Backfill[]",
+        "name": "deposits",
+        "type": "tuple[]"
+      }
+    ],
+    "name": "indexExistingDeposits",
+    "outputs": [],
+    "stateMutability": "payable",
+    "type": "function"
+  },
+  {
+    "inputs": [
+      {
+        "internalType": "address",
+        "name": "token",
+        "type": "address"
+      },
+      {
+        "internalType": "address",
+        "name": "operator",
+        "type": "address"
+      }
+    ],
+    "name": "setOrderedDepositBackfillOperator",
+    "outputs": [],
     "stateMutability": "payable",
     "type": "function"
   },
@@ -7853,32 +9164,32 @@
         "components": [
           {
             "internalType": "int256",
-            "name": "beforeInputTokenDeltaB",
+            "name": "beforeInputTokenSpotDeltaB",
             "type": "int256"
           },
           {
             "internalType": "int256",
-            "name": "afterInputTokenDeltaB",
+            "name": "afterInputTokenSpotDeltaB",
             "type": "int256"
           },
           {
             "internalType": "int256",
-            "name": "beforeOutputTokenDeltaB",
+            "name": "beforeOutputTokenSpotDeltaB",
             "type": "int256"
           },
           {
             "internalType": "int256",
-            "name": "afterOutputTokenDeltaB",
+            "name": "afterOutputTokenSpotDeltaB",
             "type": "int256"
           },
           {
             "internalType": "int256",
-            "name": "beforeOverallDeltaB",
+            "name": "cappedOverallDeltaB",
             "type": "int256"
           },
           {
             "internalType": "int256",
-            "name": "afterOverallDeltaB",
+            "name": "shadowOverallDeltaB",
             "type": "int256"
           }
         ],
@@ -7905,6 +9216,11 @@
         "internalType": "address",
         "name": "outputToken",
         "type": "address"
+      },
+      {
+        "internalType": "uint256",
+        "name": "fromAmount",
+        "type": "uint256"
       }
     ],
     "name": "calculateStalkPenalty",
@@ -8459,6 +9775,31 @@
     "type": "event"
   },
   {
+    "anonymous": false,
+    "inputs": [
+      {
+        "indexed": true,
+        "internalType": "address",
+        "name": "account",
+        "type": "address"
+      },
+      {
+        "indexed": false,
+        "internalType": "int256",
+        "name": "delta",
+        "type": "int256"
+      },
+      {
+        "indexed": false,
+        "internalType": "int256",
+        "name": "deltaRoots",
+        "type": "int256"
+      }
+    ],
+    "name": "StalkBalanceChanged",
+    "type": "event"
+  },
+  {
     "inputs": [
       {
         "internalType": "enum LibTransfer.To",
@@ -8652,6 +9993,2360 @@
       }
     ],
     "stateMutability": "view",
+    "type": "function"
+  },
+  {
+    "inputs": [],
+    "name": "AutoConvertAlreadyActive",
+    "type": "error"
+  },
+  {
+    "inputs": [
+      {
+        "internalType": "address",
+        "name": "account",
+        "type": "address"
+      },
+      {
+        "internalType": "int96",
+        "name": "stem",
+        "type": "int96"
+      }
+    ],
+    "name": "AutoConvertDepositUnavailable",
+    "type": "error"
+  },
+  {
+    "inputs": [],
+    "name": "AutoConvertFlowNotEnabled",
+    "type": "error"
+  },
+  {
+    "inputs": [],
+    "name": "AutoConvertInvalidConfig",
+    "type": "error"
+  },
+  {
+    "inputs": [],
+    "name": "AutoConvertInvalidPositions",
+    "type": "error"
+  },
+  {
+    "inputs": [
+      {
+        "internalType": "address",
+        "name": "well",
+        "type": "address"
+      }
+    ],
+    "name": "AutoConvertInvalidWell",
+    "type": "error"
+  },
+  {
+    "inputs": [],
+    "name": "AutoConvertNoPositionsSelected",
+    "type": "error"
+  },
+  {
+    "inputs": [],
+    "name": "AutoConvertNotActive",
+    "type": "error"
+  },
+  {
+    "inputs": [],
+    "name": "AutoConvertNotConfigured",
+    "type": "error"
+  },
+  {
+    "inputs": [],
+    "name": "AutoConvertObservationInvalid",
+    "type": "error"
+  },
+  {
+    "inputs": [],
+    "name": "AutoConvertObservationUsed",
+    "type": "error"
+  },
+  {
+    "inputs": [],
+    "name": "AutoConvertPaused",
+    "type": "error"
+  },
+  {
+    "inputs": [],
+    "name": "AutoConvertProtocolPaused",
+    "type": "error"
+  },
+  {
+    "inputs": [
+      {
+        "internalType": "address",
+        "name": "well",
+        "type": "address"
+      }
+    ],
+    "name": "AutoConvertWellChanged",
+    "type": "error"
+  },
+  {
+    "inputs": [
+      {
+        "internalType": "address",
+        "name": "well",
+        "type": "address"
+      }
+    ],
+    "name": "AutoConvertWellUnsafe",
+    "type": "error"
+  },
+  {
+    "inputs": [],
+    "name": "AutoConvertZeroOutput",
+    "type": "error"
+  },
+  {
+    "anonymous": false,
+    "inputs": [
+      {
+        "indexed": true,
+        "internalType": "uint32",
+        "name": "autoConvertCycleId",
+        "type": "uint32"
+      },
+      {
+        "indexed": true,
+        "internalType": "uint32",
+        "name": "activationSeason",
+        "type": "uint32"
+      }
+    ],
+    "name": "AutoConvertActivated",
+    "type": "event"
+  },
+  {
+    "anonymous": false,
+    "inputs": [
+      {
+        "indexed": true,
+        "internalType": "uint32",
+        "name": "autoConvertCycleId",
+        "type": "uint32"
+      },
+      {
+        "indexed": true,
+        "internalType": "uint32",
+        "name": "observationSeason",
+        "type": "uint32"
+      },
+      {
+        "indexed": false,
+        "internalType": "uint256",
+        "name": "wellCount",
+        "type": "uint256"
+      },
+      {
+        "indexed": false,
+        "internalType": "uint256",
+        "name": "bdvConverted",
+        "type": "uint256"
+      },
+      {
+        "indexed": false,
+        "internalType": "address",
+        "name": "executor",
+        "type": "address"
+      },
+      {
+        "indexed": false,
+        "internalType": "uint256",
+        "name": "reward",
+        "type": "uint256"
+      },
+      {
+        "components": [
+          {
+            "internalType": "uint32",
+            "name": "configVersion",
+            "type": "uint32"
+          },
+          {
+            "internalType": "uint8",
+            "name": "mode",
+            "type": "uint8"
+          },
+          {
+            "internalType": "uint256",
+            "name": "marketTargetWad",
+            "type": "uint256"
+          },
+          {
+            "internalType": "uint256",
+            "name": "targetPriceWad",
+            "type": "uint256"
+          },
+          {
+            "internalType": "uint256",
+            "name": "referenceLossUsd",
+            "type": "uint256"
+          },
+          {
+            "internalType": "bool",
+            "name": "inventoryLimited",
+            "type": "bool"
+          }
+        ],
+        "indexed": false,
+        "internalType": "struct IAutoConvertEvents.ExecutionDetails",
+        "name": "details",
+        "type": "tuple"
+      }
+    ],
+    "name": "AutoConvertBatch",
+    "type": "event"
+  },
+  {
+    "anonymous": false,
+    "inputs": [
+      {
+        "indexed": true,
+        "internalType": "uint32",
+        "name": "autoConvertCycleId",
+        "type": "uint32"
+      },
+      {
+        "indexed": false,
+        "internalType": "uint32",
+        "name": "configVersion",
+        "type": "uint32"
+      }
+    ],
+    "name": "AutoConvertConfigurationVersion",
+    "type": "event"
+  },
+  {
+    "anonymous": false,
+    "inputs": [
+      {
+        "indexed": true,
+        "internalType": "uint32",
+        "name": "autoConvertCycleId",
+        "type": "uint32"
+      },
+      {
+        "indexed": true,
+        "internalType": "uint32",
+        "name": "configVersion",
+        "type": "uint32"
+      },
+      {
+        "indexed": false,
+        "internalType": "address[]",
+        "name": "wells",
+        "type": "address[]"
+      }
+    ],
+    "name": "AutoConvertConfigured",
+    "type": "event"
+  },
+  {
+    "anonymous": false,
+    "inputs": [
+      {
+        "indexed": true,
+        "internalType": "uint32",
+        "name": "autoConvertCycleId",
+        "type": "uint32"
+      },
+      {
+        "indexed": true,
+        "internalType": "uint32",
+        "name": "season",
+        "type": "uint32"
+      },
+      {
+        "indexed": false,
+        "internalType": "uint32",
+        "name": "configVersion",
+        "type": "uint32"
+      },
+      {
+        "indexed": false,
+        "internalType": "enum IAutoConvertEvents.Outcome",
+        "name": "outcome",
+        "type": "uint8"
+      },
+      {
+        "indexed": false,
+        "internalType": "enum IAutoConvertEvents.Reason",
+        "name": "reason",
+        "type": "uint8"
+      },
+      {
+        "indexed": false,
+        "internalType": "address",
+        "name": "well",
+        "type": "address"
+      },
+      {
+        "indexed": false,
+        "internalType": "uint256",
+        "name": "windowUnits",
+        "type": "uint256"
+      },
+      {
+        "indexed": false,
+        "internalType": "uint256",
+        "name": "gasAllowance",
+        "type": "uint256"
+      },
+      {
+        "indexed": false,
+        "internalType": "bytes4",
+        "name": "failureSelector",
+        "type": "bytes4"
+      },
+      {
+        "indexed": false,
+        "internalType": "uint256",
+        "name": "gasUsed",
+        "type": "uint256"
+      }
+    ],
+    "name": "AutoConvertDecision",
+    "type": "event"
+  },
+  {
+    "anonymous": false,
+    "inputs": [
+      {
+        "indexed": true,
+        "internalType": "uint32",
+        "name": "autoConvertCycleId",
+        "type": "uint32"
+      },
+      {
+        "indexed": false,
+        "internalType": "uint256",
+        "name": "totalBdvConverted",
+        "type": "uint256"
+      }
+    ],
+    "name": "AutoConvertEnded",
+    "type": "event"
+  },
+  {
+    "anonymous": false,
+    "inputs": [
+      {
+        "indexed": true,
+        "internalType": "address",
+        "name": "well",
+        "type": "address"
+      },
+      {
+        "indexed": true,
+        "internalType": "address",
+        "name": "settings",
+        "type": "address"
+      },
+      {
+        "indexed": false,
+        "internalType": "uint256",
+        "name": "feeBps",
+        "type": "uint256"
+      },
+      {
+        "indexed": false,
+        "internalType": "uint256",
+        "name": "feeVersion",
+        "type": "uint256"
+      }
+    ],
+    "name": "AutoConvertFeePolicyBound",
+    "type": "event"
+  },
+  {
+    "anonymous": false,
+    "inputs": [
+      {
+        "indexed": true,
+        "internalType": "uint32",
+        "name": "season",
+        "type": "uint32"
+      },
+      {
+        "indexed": true,
+        "internalType": "address",
+        "name": "well",
+        "type": "address"
+      },
+      {
+        "indexed": false,
+        "internalType": "uint40",
+        "name": "openedAt",
+        "type": "uint40"
+      },
+      {
+        "indexed": false,
+        "internalType": "int256",
+        "name": "nativeFlow",
+        "type": "int256"
+      },
+      {
+        "indexed": false,
+        "internalType": "uint256",
+        "name": "quotePriceUsd",
+        "type": "uint256"
+      },
+      {
+        "indexed": false,
+        "internalType": "uint256",
+        "name": "tokenUnit",
+        "type": "uint256"
+      },
+      {
+        "indexed": false,
+        "internalType": "int256",
+        "name": "flowUsd",
+        "type": "int256"
+      }
+    ],
+    "name": "AutoConvertFlowSample",
+    "type": "event"
+  },
+  {
+    "anonymous": false,
+    "inputs": [
+      {
+        "indexed": true,
+        "internalType": "uint32",
+        "name": "autoConvertCycleId",
+        "type": "uint32"
+      },
+      {
+        "indexed": true,
+        "internalType": "uint32",
+        "name": "season",
+        "type": "uint32"
+      },
+      {
+        "indexed": false,
+        "internalType": "uint32",
+        "name": "configVersion",
+        "type": "uint32"
+      },
+      {
+        "indexed": false,
+        "internalType": "uint8",
+        "name": "phase",
+        "type": "uint8"
+      },
+      {
+        "components": [
+          {
+            "internalType": "uint256",
+            "name": "requiredChillFactor",
+            "type": "uint256"
+          },
+          {
+            "internalType": "uint256",
+            "name": "chillFactor",
+            "type": "uint256"
+          },
+          {
+            "internalType": "bool",
+            "name": "qualified",
+            "type": "bool"
+          },
+          {
+            "internalType": "bool",
+            "name": "measurementValid",
+            "type": "bool"
+          },
+          {
+            "internalType": "bool",
+            "name": "outflowPaused",
+            "type": "bool"
+          },
+          {
+            "internalType": "uint256",
+            "name": "liquidityUsd",
+            "type": "uint256"
+          },
+          {
+            "internalType": "uint256",
+            "name": "supplyUsd",
+            "type": "uint256"
+          },
+          {
+            "internalType": "bool",
+            "name": "observationProcessed",
+            "type": "bool"
+          },
+          {
+            "internalType": "uint8",
+            "name": "status",
+            "type": "uint8"
+          },
+          {
+            "internalType": "uint256",
+            "name": "observationAllowanceUsd",
+            "type": "uint256"
+          },
+          {
+            "internalType": "uint256",
+            "name": "adverseUsd",
+            "type": "uint256"
+          },
+          {
+            "internalType": "bool",
+            "name": "openingValid",
+            "type": "bool"
+          },
+          {
+            "internalType": "uint256",
+            "name": "pintoPriceUsd",
+            "type": "uint256"
+          },
+          {
+            "internalType": "uint256",
+            "name": "openingAllowanceUsd",
+            "type": "uint256"
+          }
+        ],
+        "indexed": false,
+        "internalType": "struct IAutoConvertEvents.FlowStateData",
+        "name": "state",
+        "type": "tuple"
+      }
+    ],
+    "name": "AutoConvertFlowState",
+    "type": "event"
+  },
+  {
+    "anonymous": false,
+    "inputs": [
+      {
+        "indexed": true,
+        "internalType": "uint32",
+        "name": "autoConvertCycleId",
+        "type": "uint32"
+      },
+      {
+        "indexed": true,
+        "internalType": "uint32",
+        "name": "configVersion",
+        "type": "uint32"
+      }
+    ],
+    "name": "AutoConvertParameters",
+    "type": "event"
+  },
+  {
+    "anonymous": false,
+    "inputs": [
+      {
+        "indexed": true,
+        "internalType": "uint32",
+        "name": "autoConvertCycleId",
+        "type": "uint32"
+      },
+      {
+        "indexed": false,
+        "internalType": "bool",
+        "name": "paused",
+        "type": "bool"
+      }
+    ],
+    "name": "AutoConvertPauseChanged",
+    "type": "event"
+  },
+  {
+    "anonymous": false,
+    "inputs": [
+      {
+        "indexed": true,
+        "internalType": "uint32",
+        "name": "autoConvertCycleId",
+        "type": "uint32"
+      },
+      {
+        "indexed": true,
+        "internalType": "address",
+        "name": "account",
+        "type": "address"
+      },
+      {
+        "indexed": true,
+        "internalType": "address",
+        "name": "well",
+        "type": "address"
+      },
+      {
+        "indexed": false,
+        "internalType": "int96",
+        "name": "stem",
+        "type": "int96"
+      },
+      {
+        "indexed": false,
+        "internalType": "uint256",
+        "name": "lpAmount",
+        "type": "uint256"
+      },
+      {
+        "indexed": false,
+        "internalType": "uint256",
+        "name": "beanAmount",
+        "type": "uint256"
+      },
+      {
+        "indexed": false,
+        "internalType": "uint256",
+        "name": "bdv",
+        "type": "uint256"
+      }
+    ],
+    "name": "AutoConvertPosition",
+    "type": "event"
+  },
+  {
+    "anonymous": false,
+    "inputs": [
+      {
+        "indexed": true,
+        "internalType": "uint32",
+        "name": "autoConvertCycleId",
+        "type": "uint32"
+      },
+      {
+        "indexed": true,
+        "internalType": "address",
+        "name": "well",
+        "type": "address"
+      },
+      {
+        "indexed": false,
+        "internalType": "bool",
+        "name": "newestFirst",
+        "type": "bool"
+      },
+      {
+        "indexed": false,
+        "internalType": "bytes32",
+        "name": "nextNode",
+        "type": "bytes32"
+      },
+      {
+        "indexed": false,
+        "internalType": "address",
+        "name": "candidate",
+        "type": "address"
+      },
+      {
+        "indexed": false,
+        "internalType": "int96",
+        "name": "stem",
+        "type": "int96"
+      },
+      {
+        "indexed": false,
+        "internalType": "uint256",
+        "name": "amount",
+        "type": "uint256"
+      },
+      {
+        "indexed": false,
+        "internalType": "bool",
+        "name": "ready",
+        "type": "bool"
+      }
+    ],
+    "name": "AutoConvertPriorityProgress",
+    "type": "event"
+  },
+  {
+    "anonymous": false,
+    "inputs": [
+      {
+        "indexed": true,
+        "internalType": "uint32",
+        "name": "autoConvertCycleId",
+        "type": "uint32"
+      },
+      {
+        "indexed": true,
+        "internalType": "uint32",
+        "name": "season",
+        "type": "uint32"
+      },
+      {
+        "indexed": false,
+        "internalType": "uint8",
+        "name": "stage",
+        "type": "uint8"
+      }
+    ],
+    "name": "AutoConvertScheduleDeferred",
+    "type": "event"
+  },
+  {
+    "anonymous": false,
+    "inputs": [
+      {
+        "indexed": true,
+        "internalType": "uint32",
+        "name": "autoConvertCycleId",
+        "type": "uint32"
+      },
+      {
+        "indexed": true,
+        "internalType": "uint32",
+        "name": "observationSeason",
+        "type": "uint32"
+      },
+      {
+        "indexed": true,
+        "internalType": "address",
+        "name": "well",
+        "type": "address"
+      },
+      {
+        "indexed": false,
+        "internalType": "uint256",
+        "name": "lpAmount",
+        "type": "uint256"
+      },
+      {
+        "indexed": false,
+        "internalType": "uint256",
+        "name": "beanAmount",
+        "type": "uint256"
+      },
+      {
+        "indexed": false,
+        "internalType": "uint256",
+        "name": "bdvConverted",
+        "type": "uint256"
+      },
+      {
+        "components": [
+          {
+            "internalType": "uint256",
+            "name": "currentPriceWad",
+            "type": "uint256"
+          },
+          {
+            "internalType": "uint256",
+            "name": "postPriceWad",
+            "type": "uint256"
+          },
+          {
+            "internalType": "uint256",
+            "name": "valueUsd",
+            "type": "uint256"
+          },
+          {
+            "internalType": "uint256",
+            "name": "lossUsd",
+            "type": "uint256"
+          },
+          {
+            "internalType": "uint8",
+            "name": "flags",
+            "type": "uint8"
+          }
+        ],
+        "indexed": false,
+        "internalType": "struct IAutoConvertEvents.WellPlanDetails",
+        "name": "plan",
+        "type": "tuple"
+      }
+    ],
+    "name": "AutoConvertWell",
+    "type": "event"
+  },
+  {
+    "anonymous": false,
+    "inputs": [
+      {
+        "indexed": true,
+        "internalType": "uint32",
+        "name": "season",
+        "type": "uint32"
+      },
+      {
+        "indexed": true,
+        "internalType": "uint32",
+        "name": "configVersion",
+        "type": "uint32"
+      },
+      {
+        "indexed": true,
+        "internalType": "address",
+        "name": "well",
+        "type": "address"
+      },
+      {
+        "indexed": false,
+        "internalType": "bool",
+        "name": "valid",
+        "type": "bool"
+      },
+      {
+        "indexed": false,
+        "internalType": "int256",
+        "name": "twaDeltaB",
+        "type": "int256"
+      },
+      {
+        "indexed": false,
+        "internalType": "uint256",
+        "name": "beanUsdPrice",
+        "type": "uint256"
+      },
+      {
+        "components": [
+          {
+            "internalType": "uint8",
+            "name": "reason",
+            "type": "uint8"
+          },
+          {
+            "internalType": "uint256",
+            "name": "lookback",
+            "type": "uint256"
+          },
+          {
+            "internalType": "uint256",
+            "name": "reserve0",
+            "type": "uint256"
+          },
+          {
+            "internalType": "uint256",
+            "name": "reserve1",
+            "type": "uint256"
+          }
+        ],
+        "indexed": false,
+        "internalType": "struct IAutoConvertEvents.OracleDetails",
+        "name": "details",
+        "type": "tuple"
+      }
+    ],
+    "name": "AutoConvertWellOracle",
+    "type": "event"
+  },
+  {
+    "anonymous": false,
+    "inputs": [
+      {
+        "indexed": true,
+        "internalType": "uint32",
+        "name": "autoConvertCycleId",
+        "type": "uint32"
+      },
+      {
+        "indexed": true,
+        "internalType": "uint32",
+        "name": "configVersion",
+        "type": "uint32"
+      },
+      {
+        "indexed": true,
+        "internalType": "address",
+        "name": "well",
+        "type": "address"
+      },
+      {
+        "indexed": false,
+        "internalType": "uint256",
+        "name": "minLp",
+        "type": "uint256"
+      },
+      {
+        "indexed": false,
+        "internalType": "uint256",
+        "name": "maxLp",
+        "type": "uint256"
+      },
+      {
+        "indexed": false,
+        "internalType": "bytes32",
+        "name": "configurationHash",
+        "type": "bytes32"
+      }
+    ],
+    "name": "AutoConvertWellPolicy",
+    "type": "event"
+  },
+  {
+    "anonymous": false,
+    "inputs": [
+      {
+        "indexed": true,
+        "internalType": "address",
+        "name": "well",
+        "type": "address"
+      }
+    ],
+    "name": "SiloRedemptionWellEnabled",
+    "type": "event"
+  },
+  {
+    "inputs": [],
+    "name": "getAutoConvertBasketPlan",
+    "outputs": [
+      {
+        "internalType": "uint256",
+        "name": "targetPriceWad",
+        "type": "uint256"
+      },
+      {
+        "components": [
+          {
+            "internalType": "address",
+            "name": "well",
+            "type": "address"
+          },
+          {
+            "internalType": "uint256",
+            "name": "lpAmount",
+            "type": "uint256"
+          },
+          {
+            "internalType": "uint256",
+            "name": "beanAmount",
+            "type": "uint256"
+          },
+          {
+            "internalType": "uint256",
+            "name": "valueUsd",
+            "type": "uint256"
+          },
+          {
+            "internalType": "uint256",
+            "name": "lossUsd",
+            "type": "uint256"
+          },
+          {
+            "internalType": "uint256",
+            "name": "currentPriceWad",
+            "type": "uint256"
+          },
+          {
+            "internalType": "uint256",
+            "name": "postPriceWad",
+            "type": "uint256"
+          },
+          {
+            "internalType": "bool",
+            "name": "targetAlreadyMet",
+            "type": "bool"
+          },
+          {
+            "internalType": "bool",
+            "name": "sourceExhausted",
+            "type": "bool"
+          }
+        ],
+        "internalType": "struct IAutoConvert.WellPlan[]",
+        "name": "wells",
+        "type": "tuple[]"
+      }
+    ],
+    "stateMutability": "view",
+    "type": "function"
+  },
+  {
+    "inputs": [
+      {
+        "internalType": "address",
+        "name": "well",
+        "type": "address"
+      }
+    ],
+    "name": "getAutoConvertConfigurationHashes",
+    "outputs": [
+      {
+        "internalType": "bytes32",
+        "name": "configuredHash",
+        "type": "bytes32"
+      },
+      {
+        "internalType": "bytes32",
+        "name": "currentHash",
+        "type": "bytes32"
+      }
+    ],
+    "stateMutability": "view",
+    "type": "function"
+  },
+  {
+    "inputs": [],
+    "name": "getAutoConvertDurations",
+    "outputs": [
+      {
+        "internalType": "uint16[144]",
+        "name": "durations",
+        "type": "uint16[144]"
+      },
+      {
+        "internalType": "bool",
+        "name": "configured",
+        "type": "bool"
+      }
+    ],
+    "stateMutability": "view",
+    "type": "function"
+  },
+  {
+    "inputs": [],
+    "name": "getAutoConvertFlowState",
+    "outputs": [
+      {
+        "components": [
+          {
+            "internalType": "bool",
+            "name": "enabled",
+            "type": "bool"
+          },
+          {
+            "internalType": "enum LibAutoConvertFlowStorage.PriceAggregation",
+            "name": "priceAggregation",
+            "type": "uint8"
+          },
+          {
+            "components": [
+              {
+                "internalType": "uint256",
+                "name": "eligibility",
+                "type": "uint256"
+              },
+              {
+                "internalType": "uint64",
+                "name": "lastConsumedSeason",
+                "type": "uint64"
+              },
+              {
+                "internalType": "uint40",
+                "name": "lastClosedAt",
+                "type": "uint40"
+              },
+              {
+                "internalType": "bool",
+                "name": "initialized",
+                "type": "bool"
+              },
+              {
+                "internalType": "bool",
+                "name": "activated",
+                "type": "bool"
+              }
+            ],
+            "internalType": "struct LibAutoConvertFlowCounter.State",
+            "name": "counter",
+            "type": "tuple"
+          },
+          {
+            "components": [
+              {
+                "internalType": "bool",
+                "name": "valid",
+                "type": "bool"
+              },
+              {
+                "internalType": "uint32",
+                "name": "season",
+                "type": "uint32"
+              },
+              {
+                "internalType": "uint32",
+                "name": "configVersion",
+                "type": "uint32"
+              },
+              {
+                "internalType": "uint40",
+                "name": "timestamp",
+                "type": "uint40"
+              },
+              {
+                "internalType": "uint256",
+                "name": "pintoPriceUsd",
+                "type": "uint256"
+              },
+              {
+                "components": [
+                  {
+                    "internalType": "address",
+                    "name": "well",
+                    "type": "address"
+                  },
+                  {
+                    "internalType": "bytes32",
+                    "name": "configuration",
+                    "type": "bytes32"
+                  },
+                  {
+                    "internalType": "int256",
+                    "name": "cumulative",
+                    "type": "int256"
+                  },
+                  {
+                    "internalType": "uint256",
+                    "name": "invalidity",
+                    "type": "uint256"
+                  },
+                  {
+                    "internalType": "uint256",
+                    "name": "quotePriceUsd",
+                    "type": "uint256"
+                  },
+                  {
+                    "internalType": "uint256",
+                    "name": "tokenUnit",
+                    "type": "uint256"
+                  },
+                  {
+                    "internalType": "uint256",
+                    "name": "completedQuoteReserve",
+                    "type": "uint256"
+                  }
+                ],
+                "internalType": "struct LibAutoConvertFlowStorage.WellReference[]",
+                "name": "wells",
+                "type": "tuple[]"
+              }
+            ],
+            "internalType": "struct LibAutoConvertFlowStorage.Snapshot",
+            "name": "opening",
+            "type": "tuple"
+          },
+          {
+            "components": [
+              {
+                "internalType": "enum LibAutoConvertFlowPolicy.Status",
+                "name": "status",
+                "type": "uint8"
+              },
+              {
+                "internalType": "uint256",
+                "name": "liquidityUsd",
+                "type": "uint256"
+              },
+              {
+                "internalType": "uint256",
+                "name": "supplyUsd",
+                "type": "uint256"
+              },
+              {
+                "internalType": "uint256",
+                "name": "minimumUsd",
+                "type": "uint256"
+              },
+              {
+                "internalType": "uint256",
+                "name": "allowanceUsd",
+                "type": "uint256"
+              }
+            ],
+            "internalType": "struct LibAutoConvertFlowPolicy.OpeningValues",
+            "name": "values",
+            "type": "tuple"
+          },
+          {
+            "internalType": "uint256",
+            "name": "pintoSupply",
+            "type": "uint256"
+          },
+          {
+            "internalType": "uint256",
+            "name": "unharvestablePods",
+            "type": "uint256"
+          },
+          {
+            "internalType": "uint256",
+            "name": "requiredChillFactor",
+            "type": "uint256"
+          },
+          {
+            "internalType": "bool",
+            "name": "outflowPaused",
+            "type": "bool"
+          },
+          {
+            "internalType": "bool",
+            "name": "outflowMeasurementValid",
+            "type": "bool"
+          },
+          {
+            "internalType": "uint40",
+            "name": "outflowObservedAt",
+            "type": "uint40"
+          },
+          {
+            "internalType": "uint256",
+            "name": "outflowAverageUsd",
+            "type": "uint256"
+          },
+          {
+            "internalType": "uint256",
+            "name": "outflowAllowanceUsd",
+            "type": "uint256"
+          },
+          {
+            "internalType": "bool",
+            "name": "launchCreditPending",
+            "type": "bool"
+          }
+        ],
+        "internalType": "struct LibAutoConvertFlowStorage.State",
+        "name": "",
+        "type": "tuple"
+      }
+    ],
+    "stateMutability": "view",
+    "type": "function"
+  },
+  {
+    "inputs": [],
+    "name": "getAutoConvertFlowWindow",
+    "outputs": [
+      {
+        "components": [
+          {
+            "internalType": "bool",
+            "name": "ready",
+            "type": "bool"
+          },
+          {
+            "internalType": "uint8",
+            "name": "samples",
+            "type": "uint8"
+          },
+          {
+            "internalType": "uint40",
+            "name": "openedAt",
+            "type": "uint40"
+          },
+          {
+            "internalType": "uint40",
+            "name": "closedAt",
+            "type": "uint40"
+          },
+          {
+            "internalType": "int256",
+            "name": "netFlowUsd",
+            "type": "int256"
+          },
+          {
+            "internalType": "int256",
+            "name": "averageHourlyFlowUsd",
+            "type": "int256"
+          }
+        ],
+        "internalType": "struct LibAutoConvertFlowWindow.Summary",
+        "name": "",
+        "type": "tuple"
+      }
+    ],
+    "stateMutability": "view",
+    "type": "function"
+  },
+  {
+    "inputs": [],
+    "name": "getAutoConvertLimits",
+    "outputs": [
+      {
+        "components": [
+          {
+            "internalType": "uint8",
+            "name": "maxWells",
+            "type": "uint8"
+          },
+          {
+            "internalType": "uint8",
+            "name": "maxPositions",
+            "type": "uint8"
+          },
+          {
+            "internalType": "uint8",
+            "name": "maxPositionsPerWell",
+            "type": "uint8"
+          },
+          {
+            "internalType": "uint16",
+            "name": "maxPriceImpactBps",
+            "type": "uint16"
+          },
+          {
+            "internalType": "uint40",
+            "name": "observationIntervalTolerance",
+            "type": "uint40"
+          },
+          {
+            "internalType": "uint40",
+            "name": "maxObservationAge",
+            "type": "uint40"
+          },
+          {
+            "internalType": "uint256",
+            "name": "hourlyPriceFactor",
+            "type": "uint256"
+          }
+        ],
+        "internalType": "struct IAutoConvert.Limits",
+        "name": "limits",
+        "type": "tuple"
+      }
+    ],
+    "stateMutability": "view",
+    "type": "function"
+  },
+  {
+    "inputs": [],
+    "name": "getAutoConvertMinPositionValue",
+    "outputs": [
+      {
+        "internalType": "uint256",
+        "name": "valueUsd",
+        "type": "uint256"
+      },
+      {
+        "internalType": "bool",
+        "name": "configured",
+        "type": "bool"
+      }
+    ],
+    "stateMutability": "view",
+    "type": "function"
+  },
+  {
+    "inputs": [
+      {
+        "internalType": "address",
+        "name": "well",
+        "type": "address"
+      }
+    ],
+    "name": "getAutoConvertNextCandidate",
+    "outputs": [
+      {
+        "components": [
+          {
+            "internalType": "address",
+            "name": "account",
+            "type": "address"
+          },
+          {
+            "internalType": "address",
+            "name": "well",
+            "type": "address"
+          },
+          {
+            "internalType": "int96",
+            "name": "stem",
+            "type": "int96"
+          },
+          {
+            "internalType": "uint256",
+            "name": "amount",
+            "type": "uint256"
+          }
+        ],
+        "internalType": "struct IAutoConvert.PositionRequest",
+        "name": "candidate",
+        "type": "tuple"
+      },
+      {
+        "internalType": "bool",
+        "name": "ready",
+        "type": "bool"
+      },
+      {
+        "internalType": "bytes32",
+        "name": "nextNode",
+        "type": "bytes32"
+      }
+    ],
+    "stateMutability": "view",
+    "type": "function"
+  },
+  {
+    "inputs": [],
+    "name": "getAutoConvertOutflowMultiplierBps",
+    "outputs": [
+      {
+        "internalType": "uint32",
+        "name": "",
+        "type": "uint32"
+      }
+    ],
+    "stateMutability": "view",
+    "type": "function"
+  },
+  {
+    "inputs": [
+      {
+        "internalType": "address",
+        "name": "well",
+        "type": "address"
+      }
+    ],
+    "name": "getAutoConvertPlan",
+    "outputs": [
+      {
+        "internalType": "uint256",
+        "name": "lpAmount",
+        "type": "uint256"
+      },
+      {
+        "internalType": "uint256",
+        "name": "beanAmount",
+        "type": "uint256"
+      },
+      {
+        "internalType": "uint256",
+        "name": "referenceBeanAmount",
+        "type": "uint256"
+      },
+      {
+        "internalType": "uint256",
+        "name": "valueUsd",
+        "type": "uint256"
+      },
+      {
+        "internalType": "uint256",
+        "name": "lossUsd",
+        "type": "uint256"
+      }
+    ],
+    "stateMutability": "view",
+    "type": "function"
+  },
+  {
+    "inputs": [
+      {
+        "internalType": "address",
+        "name": "well",
+        "type": "address"
+      }
+    ],
+    "name": "getAutoConvertPriority",
+    "outputs": [
+      {
+        "internalType": "bool",
+        "name": "newestFirst",
+        "type": "bool"
+      },
+      {
+        "internalType": "uint40",
+        "name": "pintoRate",
+        "type": "uint40"
+      },
+      {
+        "internalType": "uint40",
+        "name": "lpRate",
+        "type": "uint40"
+      },
+      {
+        "internalType": "uint256",
+        "name": "minPositionLp",
+        "type": "uint256"
+      },
+      {
+        "internalType": "uint256",
+        "name": "indexedCount",
+        "type": "uint256"
+      },
+      {
+        "internalType": "bool",
+        "name": "complete",
+        "type": "bool"
+      }
+    ],
+    "stateMutability": "view",
+    "type": "function"
+  },
+  {
+    "inputs": [
+      {
+        "internalType": "address",
+        "name": "well",
+        "type": "address"
+      },
+      {
+        "internalType": "uint256",
+        "name": "lpAmount",
+        "type": "uint256"
+      }
+    ],
+    "name": "getAutoConvertQuote",
+    "outputs": [
+      {
+        "internalType": "uint256",
+        "name": "",
+        "type": "uint256"
+      }
+    ],
+    "stateMutability": "view",
+    "type": "function"
+  },
+  {
+    "inputs": [],
+    "name": "getAutoConvertResetPause",
+    "outputs": [
+      {
+        "internalType": "bool",
+        "name": "paused",
+        "type": "bool"
+      },
+      {
+        "internalType": "uint40",
+        "name": "pauseUntilSeason",
+        "type": "uint40"
+      }
+    ],
+    "stateMutability": "view",
+    "type": "function"
+  },
+  {
+    "inputs": [],
+    "name": "getAutoConvertResetPauseDuration",
+    "outputs": [
+      {
+        "internalType": "uint32",
+        "name": "durationSunrises",
+        "type": "uint32"
+      },
+      {
+        "internalType": "bool",
+        "name": "configured",
+        "type": "bool"
+      }
+    ],
+    "stateMutability": "view",
+    "type": "function"
+  },
+  {
+    "inputs": [],
+    "name": "getAutoConvertResetPolicy",
+    "outputs": [
+      {
+        "components": [
+          {
+            "internalType": "bool",
+            "name": "configured",
+            "type": "bool"
+          },
+          {
+            "internalType": "uint16",
+            "name": "bufferBps",
+            "type": "uint16"
+          },
+          {
+            "internalType": "bool",
+            "name": "cycleResetEnabled",
+            "type": "bool"
+          },
+          {
+            "internalType": "uint16",
+            "name": "cycleBufferBps",
+            "type": "uint16"
+          }
+        ],
+        "internalType": "struct IAutoConvert.ScheduleResetPolicy",
+        "name": "result",
+        "type": "tuple"
+      }
+    ],
+    "stateMutability": "view",
+    "type": "function"
+  },
+  {
+    "inputs": [],
+    "name": "getAutoConvertSchedule",
+    "outputs": [
+      {
+        "components": [
+          {
+            "internalType": "uint32",
+            "name": "referenceSeason",
+            "type": "uint32"
+          },
+          {
+            "internalType": "uint256",
+            "name": "referencePriceUsd",
+            "type": "uint256"
+          },
+          {
+            "internalType": "uint256",
+            "name": "durationSeasons",
+            "type": "uint256"
+          },
+          {
+            "internalType": "uint256",
+            "name": "hourlyPriceFactor",
+            "type": "uint256"
+          }
+        ],
+        "internalType": "struct IAutoConvert.Schedule",
+        "name": "result",
+        "type": "tuple"
+      }
+    ],
+    "stateMutability": "view",
+    "type": "function"
+  },
+  {
+    "inputs": [],
+    "name": "getAutoConvertState",
+    "outputs": [
+      {
+        "components": [
+          {
+            "internalType": "bool",
+            "name": "configured",
+            "type": "bool"
+          },
+          {
+            "internalType": "bool",
+            "name": "active",
+            "type": "bool"
+          },
+          {
+            "internalType": "bool",
+            "name": "paused",
+            "type": "bool"
+          },
+          {
+            "internalType": "uint32",
+            "name": "autoConvertCycleId",
+            "type": "uint32"
+          },
+          {
+            "internalType": "uint32",
+            "name": "configVersion",
+            "type": "uint32"
+          },
+          {
+            "internalType": "uint32",
+            "name": "activationSeason",
+            "type": "uint32"
+          },
+          {
+            "internalType": "uint32",
+            "name": "lastUsedObservationSeason",
+            "type": "uint32"
+          },
+          {
+            "internalType": "uint256",
+            "name": "totalBdvConverted",
+            "type": "uint256"
+          },
+          {
+            "internalType": "address[]",
+            "name": "wells",
+            "type": "address[]"
+          }
+        ],
+        "internalType": "struct IAutoConvert.State",
+        "name": "state",
+        "type": "tuple"
+      }
+    ],
+    "stateMutability": "view",
+    "type": "function"
+  },
+  {
+    "inputs": [
+      {
+        "internalType": "address",
+        "name": "well",
+        "type": "address"
+      }
+    ],
+    "name": "getAutoConvertWellMaxLp",
+    "outputs": [
+      {
+        "internalType": "uint256",
+        "name": "",
+        "type": "uint256"
+      }
+    ],
+    "stateMutability": "view",
+    "type": "function"
+  },
+  {
+    "inputs": [
+      {
+        "internalType": "address",
+        "name": "well",
+        "type": "address"
+      }
+    ],
+    "name": "getAutoConvertWellMinLp",
+    "outputs": [
+      {
+        "internalType": "uint256",
+        "name": "",
+        "type": "uint256"
+      }
+    ],
+    "stateMutability": "view",
+    "type": "function"
+  },
+  {
+    "inputs": [
+      {
+        "internalType": "address",
+        "name": "well",
+        "type": "address"
+      }
+    ],
+    "name": "getAutoConvertWellObservation",
+    "outputs": [
+      {
+        "components": [
+          {
+            "internalType": "bool",
+            "name": "valid",
+            "type": "bool"
+          },
+          {
+            "internalType": "uint32",
+            "name": "season",
+            "type": "uint32"
+          },
+          {
+            "internalType": "uint32",
+            "name": "configVersion",
+            "type": "uint32"
+          },
+          {
+            "internalType": "uint40",
+            "name": "timestamp",
+            "type": "uint40"
+          },
+          {
+            "internalType": "uint128",
+            "name": "reserve0",
+            "type": "uint128"
+          },
+          {
+            "internalType": "uint128",
+            "name": "reserve1",
+            "type": "uint128"
+          },
+          {
+            "internalType": "int256",
+            "name": "twaDeltaB",
+            "type": "int256"
+          },
+          {
+            "internalType": "uint256",
+            "name": "beanUsdPrice",
+            "type": "uint256"
+          }
+        ],
+        "internalType": "struct IAutoConvert.WellObservation",
+        "name": "observation",
+        "type": "tuple"
+      }
+    ],
+    "stateMutability": "view",
+    "type": "function"
+  },
+  {
+    "inputs": [],
+    "name": "InvalidEconomicPolicy",
+    "type": "error"
+  },
+  {
+    "anonymous": false,
+    "inputs": [
+      {
+        "indexed": false,
+        "internalType": "uint256",
+        "name": "liquidityFraction",
+        "type": "uint256"
+      },
+      {
+        "indexed": false,
+        "internalType": "uint256",
+        "name": "supplyFraction",
+        "type": "uint256"
+      },
+      {
+        "indexed": false,
+        "internalType": "uint256",
+        "name": "minimumUsd",
+        "type": "uint256"
+      }
+    ],
+    "name": "AutoConvertFlowAllowanceConfigured",
+    "type": "event"
+  },
+  {
+    "anonymous": false,
+    "inputs": [
+      {
+        "indexed": false,
+        "internalType": "uint16",
+        "name": "maxStepBps",
+        "type": "uint16"
+      },
+      {
+        "indexed": false,
+        "internalType": "uint16",
+        "name": "minimumFeeBps",
+        "type": "uint16"
+      }
+    ],
+    "name": "AutoConvertPricePolicyConfigured",
+    "type": "event"
+  },
+  {
+    "anonymous": false,
+    "inputs": [
+      {
+        "indexed": false,
+        "internalType": "uint16[4][4]",
+        "name": "waitingObservations",
+        "type": "uint16[4][4]"
+      },
+      {
+        "indexed": false,
+        "internalType": "uint16",
+        "name": "launchRemaining",
+        "type": "uint16"
+      }
+    ],
+    "name": "AutoConvertWaitingPolicyConfigured",
+    "type": "event"
+  },
+  {
+    "inputs": [
+      {
+        "internalType": "uint256",
+        "name": "liquidityFraction",
+        "type": "uint256"
+      },
+      {
+        "internalType": "uint256",
+        "name": "supplyFraction",
+        "type": "uint256"
+      },
+      {
+        "internalType": "uint256",
+        "name": "minimumUsd",
+        "type": "uint256"
+      }
+    ],
+    "name": "configureAutoConvertFlowAllowance",
+    "outputs": [],
+    "stateMutability": "payable",
+    "type": "function"
+  },
+  {
+    "inputs": [
+      {
+        "internalType": "uint16",
+        "name": "stepBps",
+        "type": "uint16"
+      },
+      {
+        "internalType": "uint16",
+        "name": "minimumFeeBps",
+        "type": "uint16"
+      }
+    ],
+    "name": "configureAutoConvertPricePolicy",
+    "outputs": [],
+    "stateMutability": "payable",
+    "type": "function"
+  },
+  {
+    "inputs": [
+      {
+        "internalType": "uint16[4][4]",
+        "name": "waits",
+        "type": "uint16[4][4]"
+      },
+      {
+        "internalType": "uint16",
+        "name": "launchRemaining",
+        "type": "uint16"
+      }
+    ],
+    "name": "configureAutoConvertWaitingPolicy",
+    "outputs": [],
+    "stateMutability": "payable",
+    "type": "function"
+  },
+  {
+    "inputs": [],
+    "name": "getAutoConvertFlowAllowancePolicy",
+    "outputs": [
+      {
+        "internalType": "uint256",
+        "name": "liquidityFraction",
+        "type": "uint256"
+      },
+      {
+        "internalType": "uint256",
+        "name": "supplyFraction",
+        "type": "uint256"
+      },
+      {
+        "internalType": "uint256",
+        "name": "minimumUsd",
+        "type": "uint256"
+      }
+    ],
+    "stateMutability": "view",
+    "type": "function"
+  },
+  {
+    "inputs": [],
+    "name": "getAutoConvertPricePolicy",
+    "outputs": [
+      {
+        "internalType": "uint16",
+        "name": "maxStepBps",
+        "type": "uint16"
+      },
+      {
+        "internalType": "uint16",
+        "name": "minimumFeeBps",
+        "type": "uint16"
+      }
+    ],
+    "stateMutability": "view",
+    "type": "function"
+  },
+  {
+    "inputs": [],
+    "name": "getAutoConvertWaitingPolicy",
+    "outputs": [
+      {
+        "internalType": "uint16[4][4]",
+        "name": "waitingObservations",
+        "type": "uint16[4][4]"
+      },
+      {
+        "internalType": "uint16",
+        "name": "launchRemaining",
+        "type": "uint16"
+      }
+    ],
+    "stateMutability": "view",
+    "type": "function"
+  },
+  {
+    "inputs": [
+      {
+        "internalType": "address",
+        "name": "well",
+        "type": "address"
+      }
+    ],
+    "name": "AutoConvertIncompleteIndex",
+    "type": "error"
+  },
+  {
+    "inputs": [],
+    "name": "AutoConvertInvalidScan",
+    "type": "error"
+  },
+  {
+    "inputs": [],
+    "name": "AutoConvertSunriseOnly",
+    "type": "error"
+  },
+  {
+    "inputs": [
+      {
+        "internalType": "address",
+        "name": "well",
+        "type": "address"
+      },
+      {
+        "internalType": "uint256",
+        "name": "maxSteps",
+        "type": "uint256"
+      }
+    ],
+    "name": "advanceAutoConvertPriority",
+    "outputs": [
+      {
+        "components": [
+          {
+            "internalType": "address",
+            "name": "account",
+            "type": "address"
+          },
+          {
+            "internalType": "address",
+            "name": "well",
+            "type": "address"
+          },
+          {
+            "internalType": "int96",
+            "name": "stem",
+            "type": "int96"
+          },
+          {
+            "internalType": "uint256",
+            "name": "amount",
+            "type": "uint256"
+          }
+        ],
+        "internalType": "struct IAutoConvert.PositionRequest",
+        "name": "candidate",
+        "type": "tuple"
+      },
+      {
+        "internalType": "bool",
+        "name": "ready",
+        "type": "bool"
+      }
+    ],
+    "stateMutability": "nonpayable",
+    "type": "function"
+  },
+  {
+    "inputs": [
+      {
+        "internalType": "address",
+        "name": "executor",
+        "type": "address"
+      }
+    ],
+    "name": "sunriseAutoConvert",
+    "outputs": [
+      {
+        "internalType": "uint256",
+        "name": "bdv",
+        "type": "uint256"
+      }
+    ],
+    "stateMutability": "nonpayable",
+    "type": "function"
+  },
+  {
+    "inputs": [
+      {
+        "internalType": "uint256",
+        "name": "wells",
+        "type": "uint256"
+      },
+      {
+        "internalType": "uint256",
+        "name": "soppableHistory",
+        "type": "uint256"
+      }
+    ],
+    "name": "AutoConvertFloodCatchupBudgetExceeded",
+    "type": "error"
+  },
+  {
+    "inputs": [],
+    "name": "InvalidOutflowMultiplier",
+    "type": "error"
+  },
+  {
+    "inputs": [],
+    "name": "InvalidResetPolicy",
+    "type": "error"
+  },
+  {
+    "inputs": [],
+    "name": "InvalidScheduleInputs",
+    "type": "error"
+  },
+  {
+    "anonymous": false,
+    "inputs": [
+      {
+        "indexed": false,
+        "internalType": "uint16[144]",
+        "name": "durationSeasonsByCase",
+        "type": "uint16[144]"
+      }
+    ],
+    "name": "AutoConvertDurationsConfigured",
+    "type": "event"
+  },
+  {
+    "anonymous": false,
+    "inputs": [
+      {
+        "indexed": false,
+        "internalType": "uint256",
+        "name": "valueUsd",
+        "type": "uint256"
+      }
+    ],
+    "name": "AutoConvertMinPositionValueConfigured",
+    "type": "event"
+  },
+  {
+    "anonymous": false,
+    "inputs": [
+      {
+        "indexed": false,
+        "internalType": "uint32",
+        "name": "previousMultiplierBps",
+        "type": "uint32"
+      },
+      {
+        "indexed": false,
+        "internalType": "uint32",
+        "name": "multiplierBps",
+        "type": "uint32"
+      }
+    ],
+    "name": "AutoConvertOutflowMultiplierConfigured",
+    "type": "event"
+  },
+  {
+    "anonymous": false,
+    "inputs": [
+      {
+        "indexed": true,
+        "internalType": "uint32",
+        "name": "autoConvertCycleId",
+        "type": "uint32"
+      },
+      {
+        "indexed": false,
+        "internalType": "uint32",
+        "name": "durationSunrises",
+        "type": "uint32"
+      }
+    ],
+    "name": "AutoConvertResetPauseDurationConfigured",
+    "type": "event"
+  },
+  {
+    "anonymous": false,
+    "inputs": [
+      {
+        "indexed": true,
+        "internalType": "uint32",
+        "name": "autoConvertCycleId",
+        "type": "uint32"
+      },
+      {
+        "indexed": false,
+        "internalType": "uint40",
+        "name": "previousPauseUntilSeason",
+        "type": "uint40"
+      },
+      {
+        "indexed": false,
+        "internalType": "uint40",
+        "name": "pauseUntilSeason",
+        "type": "uint40"
+      }
+    ],
+    "name": "AutoConvertResetPauseUpdated",
+    "type": "event"
+  },
+  {
+    "anonymous": false,
+    "inputs": [
+      {
+        "indexed": true,
+        "internalType": "uint32",
+        "name": "autoConvertCycleId",
+        "type": "uint32"
+      },
+      {
+        "indexed": false,
+        "internalType": "uint16",
+        "name": "bufferBps",
+        "type": "uint16"
+      }
+    ],
+    "name": "AutoConvertResetPolicyConfigured",
+    "type": "event"
+  },
+  {
+    "inputs": [],
+    "name": "activateAutoConvert",
+    "outputs": [],
+    "stateMutability": "payable",
+    "type": "function"
+  },
+  {
+    "inputs": [
+      {
+        "components": [
+          {
+            "internalType": "address[]",
+            "name": "wells",
+            "type": "address[]"
+          },
+          {
+            "internalType": "uint256[]",
+            "name": "minLpPerWell",
+            "type": "uint256[]"
+          },
+          {
+            "internalType": "uint256[]",
+            "name": "maxLpPerWell",
+            "type": "uint256[]"
+          }
+        ],
+        "internalType": "struct IAutoConvert.ConfigInput",
+        "name": "config",
+        "type": "tuple"
+      }
+    ],
+    "name": "configureAutoConvert",
+    "outputs": [],
+    "stateMutability": "payable",
+    "type": "function"
+  },
+  {
+    "inputs": [
+      {
+        "internalType": "uint16[144]",
+        "name": "durationSeasonsByCase",
+        "type": "uint16[144]"
+      }
+    ],
+    "name": "configureAutoConvertDurations",
+    "outputs": [],
+    "stateMutability": "payable",
+    "type": "function"
+  },
+  {
+    "inputs": [
+      {
+        "internalType": "uint256",
+        "name": "valueUsd",
+        "type": "uint256"
+      }
+    ],
+    "name": "configureAutoConvertMinPositionValue",
+    "outputs": [],
+    "stateMutability": "payable",
+    "type": "function"
+  },
+  {
+    "inputs": [
+      {
+        "internalType": "uint32",
+        "name": "multiplierBps",
+        "type": "uint32"
+      }
+    ],
+    "name": "configureAutoConvertOutflowMultiplier",
+    "outputs": [],
+    "stateMutability": "payable",
+    "type": "function"
+  },
+  {
+    "inputs": [
+      {
+        "internalType": "uint32",
+        "name": "durationSunrises",
+        "type": "uint32"
+      }
+    ],
+    "name": "configureAutoConvertResetPauseDuration",
+    "outputs": [],
+    "stateMutability": "payable",
+    "type": "function"
+  },
+  {
+    "inputs": [
+      {
+        "internalType": "uint16",
+        "name": "bufferBps",
+        "type": "uint16"
+      }
+    ],
+    "name": "configureAutoConvertResetPolicy",
+    "outputs": [],
+    "stateMutability": "payable",
+    "type": "function"
+  },
+  {
+    "inputs": [
+      {
+        "internalType": "uint16",
+        "name": "bufferBps",
+        "type": "uint16"
+      },
+      {
+        "internalType": "uint32",
+        "name": "durationSunrises",
+        "type": "uint32"
+      }
+    ],
+    "name": "configureAutoConvertResetSettings",
+    "outputs": [],
+    "stateMutability": "payable",
+    "type": "function"
+  },
+  {
+    "inputs": [
+      {
+        "internalType": "address",
+        "name": "",
+        "type": "address"
+      },
+      {
+        "internalType": "uint256",
+        "name": "",
+        "type": "uint256"
+      },
+      {
+        "internalType": "uint256",
+        "name": "",
+        "type": "uint256"
+      }
+    ],
+    "name": "configureAutoConvertWell",
+    "outputs": [],
+    "stateMutability": "payable",
+    "type": "function"
+  },
+  {
+    "inputs": [
+      {
+        "internalType": "enum LibAutoConvertFlowStorage.PriceAggregation",
+        "name": "aggregation",
+        "type": "uint8"
+      }
+    ],
+    "name": "enableAutoConvertFlow",
+    "outputs": [],
+    "stateMutability": "payable",
+    "type": "function"
+  },
+  {
+    "inputs": [],
+    "name": "endAutoConvert",
+    "outputs": [],
+    "stateMutability": "payable",
+    "type": "function"
+  },
+  {
+    "inputs": [
+      {
+        "internalType": "bool",
+        "name": "paused",
+        "type": "bool"
+      }
+    ],
+    "name": "setAutoConvertPaused",
+    "outputs": [],
+    "stateMutability": "payable",
     "type": "function"
   },
   {
@@ -8882,23 +12577,60 @@
     "type": "event"
   },
   {
+    "anonymous": false,
     "inputs": [
       {
-        "internalType": "uint256",
-        "name": "secondsLate",
-        "type": "uint256"
-      }
-    ],
-    "name": "determineReward",
-    "outputs": [
+        "indexed": true,
+        "internalType": "address",
+        "name": "account",
+        "type": "address"
+      },
       {
+        "indexed": true,
+        "internalType": "address",
+        "name": "token",
+        "type": "address"
+      },
+      {
+        "indexed": false,
+        "internalType": "int96",
+        "name": "stem",
+        "type": "int96"
+      },
+      {
+        "indexed": false,
         "internalType": "uint256",
-        "name": "",
+        "name": "amount",
+        "type": "uint256"
+      },
+      {
+        "indexed": false,
+        "internalType": "uint256",
+        "name": "bdv",
         "type": "uint256"
       }
     ],
-    "stateMutability": "view",
-    "type": "function"
+    "name": "RemoveDeposit",
+    "type": "event"
+  },
+  {
+    "anonymous": false,
+    "inputs": [
+      {
+        "indexed": false,
+        "internalType": "uint256",
+        "name": "germinationSeason",
+        "type": "uint256"
+      },
+      {
+        "indexed": false,
+        "internalType": "int256",
+        "name": "deltaGerminatingStalk",
+        "type": "int256"
+      }
+    ],
+    "name": "TotalGerminatingStalkChanged",
+    "type": "event"
   },
   {
     "anonymous": false,
@@ -8951,25 +12683,6 @@
     "type": "event"
   },
   {
-    "inputs": [
-      {
-        "internalType": "address",
-        "name": "well",
-        "type": "address"
-      }
-    ],
-    "name": "check",
-    "outputs": [
-      {
-        "internalType": "int256",
-        "name": "deltaB",
-        "type": "int256"
-      }
-    ],
-    "stateMutability": "view",
-    "type": "function"
-  },
-  {
     "anonymous": false,
     "inputs": [
       {
@@ -8980,30 +12693,18 @@
       },
       {
         "indexed": true,
-        "internalType": "address",
-        "name": "token",
-        "type": "address"
-      },
-      {
-        "indexed": false,
-        "internalType": "int96",
-        "name": "stem",
-        "type": "int96"
-      },
-      {
-        "indexed": false,
         "internalType": "uint256",
-        "name": "amount",
+        "name": "depositId",
         "type": "uint256"
       },
       {
         "indexed": false,
-        "internalType": "uint256",
-        "name": "bdv",
-        "type": "uint256"
+        "internalType": "int256",
+        "name": "adjustment",
+        "type": "int256"
       }
     ],
-    "name": "AddDeposit",
+    "name": "DepositGrownStalkAdjustment",
     "type": "event"
   },
   {
@@ -9058,6 +12759,11 @@
     "type": "event"
   },
   {
+    "inputs": [],
+    "name": "InsufficientReceiveGas",
+    "type": "error"
+  },
+  {
     "anonymous": false,
     "inputs": [
       {
@@ -9087,6 +12793,31 @@
     "inputs": [
       {
         "indexed": true,
+        "internalType": "enum ShipmentRecipient",
+        "name": "recipient",
+        "type": "uint8"
+      },
+      {
+        "indexed": false,
+        "internalType": "uint256",
+        "name": "burnedAmount",
+        "type": "uint256"
+      },
+      {
+        "indexed": false,
+        "internalType": "bytes",
+        "name": "data",
+        "type": "bytes"
+      }
+    ],
+    "name": "ShipmentBurned",
+    "type": "event"
+  },
+  {
+    "anonymous": false,
+    "inputs": [
+      {
+        "indexed": true,
         "internalType": "uint32",
         "name": "season",
         "type": "uint32"
@@ -9100,104 +12831,6 @@
     ],
     "name": "Shipped",
     "type": "event"
-  },
-  {
-    "inputs": [
-      {
-        "internalType": "uint256[]",
-        "name": "shipmentAmounts",
-        "type": "uint256[]"
-      },
-      {
-        "components": [
-          {
-            "internalType": "uint256",
-            "name": "points",
-            "type": "uint256"
-          },
-          {
-            "internalType": "uint256",
-            "name": "cap",
-            "type": "uint256"
-          }
-        ],
-        "internalType": "struct ShipmentPlan[]",
-        "name": "shipmentPlans",
-        "type": "tuple[]"
-      },
-      {
-        "internalType": "uint256",
-        "name": "totalPoints",
-        "type": "uint256"
-      },
-      {
-        "internalType": "uint256",
-        "name": "beansToShip",
-        "type": "uint256"
-      }
-    ],
-    "name": "getBeansFromPoints",
-    "outputs": [],
-    "stateMutability": "pure",
-    "type": "function"
-  },
-  {
-    "inputs": [
-      {
-        "components": [
-          {
-            "internalType": "address",
-            "name": "planContract",
-            "type": "address"
-          },
-          {
-            "internalType": "bytes4",
-            "name": "planSelector",
-            "type": "bytes4"
-          },
-          {
-            "internalType": "enum ShipmentRecipient",
-            "name": "recipient",
-            "type": "ShipmentRecipient"
-          },
-          {
-            "internalType": "bytes",
-            "name": "data",
-            "type": "bytes"
-          }
-        ],
-        "internalType": "struct ShipmentRoute[]",
-        "name": "shipmentRoutes",
-        "type": "tuple[]"
-      }
-    ],
-    "name": "getShipmentPlans",
-    "outputs": [
-      {
-        "components": [
-          {
-            "internalType": "uint256",
-            "name": "points",
-            "type": "uint256"
-          },
-          {
-            "internalType": "uint256",
-            "name": "cap",
-            "type": "uint256"
-          }
-        ],
-        "internalType": "struct ShipmentPlan[]",
-        "name": "shipmentPlans",
-        "type": "tuple[]"
-      },
-      {
-        "internalType": "uint256",
-        "name": "totalPoints",
-        "type": "uint256"
-      }
-    ],
-    "stateMutability": "view",
-    "type": "function"
   },
   {
     "anonymous": false,
@@ -9447,6 +13080,656 @@
     ],
     "name": "ConvertUpBonus",
     "type": "event"
+  },
+  {
+    "inputs": [],
+    "name": "OrderedDepositsBackfillUnauthorized",
+    "type": "error"
+  },
+  {
+    "inputs": [
+      {
+        "internalType": "address",
+        "name": "token",
+        "type": "address"
+      }
+    ],
+    "name": "OrderedDepositsDisabled",
+    "type": "error"
+  },
+  {
+    "inputs": [],
+    "name": "OrderedDepositsInvalidDeposit",
+    "type": "error"
+  },
+  {
+    "inputs": [],
+    "name": "OrderedDepositsInvalidLimit",
+    "type": "error"
+  },
+  {
+    "inputs": [
+      {
+        "internalType": "address",
+        "name": "token",
+        "type": "address"
+      }
+    ],
+    "name": "OrderedDepositsLegacyIndex",
+    "type": "error"
+  },
+  {
+    "inputs": [
+      {
+        "internalType": "address",
+        "name": "token",
+        "type": "address"
+      },
+      {
+        "internalType": "bytes32",
+        "name": "id",
+        "type": "bytes32"
+      }
+    ],
+    "name": "OrderedDepositsUnknownNode",
+    "type": "error"
+  },
+  {
+    "anonymous": false,
+    "inputs": [
+      {
+        "indexed": true,
+        "internalType": "address",
+        "name": "token",
+        "type": "address"
+      },
+      {
+        "indexed": true,
+        "internalType": "bytes32",
+        "name": "id",
+        "type": "bytes32"
+      },
+      {
+        "indexed": true,
+        "internalType": "address",
+        "name": "account",
+        "type": "address"
+      },
+      {
+        "indexed": false,
+        "internalType": "int96",
+        "name": "stem",
+        "type": "int96"
+      },
+      {
+        "indexed": false,
+        "internalType": "bytes32",
+        "name": "previous",
+        "type": "bytes32"
+      },
+      {
+        "indexed": false,
+        "internalType": "bytes32",
+        "name": "next",
+        "type": "bytes32"
+      }
+    ],
+    "name": "OrderedDepositInserted",
+    "type": "event"
+  },
+  {
+    "anonymous": false,
+    "inputs": [
+      {
+        "indexed": true,
+        "internalType": "address",
+        "name": "token",
+        "type": "address"
+      },
+      {
+        "indexed": true,
+        "internalType": "bytes32",
+        "name": "id",
+        "type": "bytes32"
+      }
+    ],
+    "name": "OrderedDepositRemoved",
+    "type": "event"
+  },
+  {
+    "inputs": [],
+    "name": "AutoConvertInsufficientOracleGas",
+    "type": "error"
+  },
+  {
+    "inputs": [],
+    "name": "AutoConvertInsufficientScheduleGas",
+    "type": "error"
+  },
+  {
+    "anonymous": false,
+    "inputs": [
+      {
+        "indexed": false,
+        "internalType": "uint256",
+        "name": "valueUsd",
+        "type": "uint256"
+      },
+      {
+        "indexed": true,
+        "internalType": "uint32",
+        "name": "season",
+        "type": "uint32"
+      }
+    ],
+    "name": "AutoConvertMinPositionValueApplied",
+    "type": "event"
+  },
+  {
+    "anonymous": false,
+    "inputs": [
+      {
+        "indexed": true,
+        "internalType": "uint32",
+        "name": "autoConvertCycleId",
+        "type": "uint32"
+      },
+      {
+        "indexed": true,
+        "internalType": "address",
+        "name": "well",
+        "type": "address"
+      },
+      {
+        "indexed": true,
+        "internalType": "uint32",
+        "name": "season",
+        "type": "uint32"
+      },
+      {
+        "indexed": false,
+        "internalType": "uint256",
+        "name": "previousFloorLp",
+        "type": "uint256"
+      },
+      {
+        "indexed": false,
+        "internalType": "uint256",
+        "name": "floorLp",
+        "type": "uint256"
+      },
+      {
+        "indexed": false,
+        "internalType": "bool",
+        "name": "rewound",
+        "type": "bool"
+      }
+    ],
+    "name": "AutoConvertPositionFloorSet",
+    "type": "event"
+  },
+  {
+    "anonymous": false,
+    "inputs": [
+      {
+        "indexed": true,
+        "internalType": "uint32",
+        "name": "autoConvertCycleId",
+        "type": "uint32"
+      },
+      {
+        "indexed": false,
+        "internalType": "uint40",
+        "name": "pauseUntilSeason",
+        "type": "uint40"
+      }
+    ],
+    "name": "AutoConvertResetPauseClearedByCompletion",
+    "type": "event"
+  },
+  {
+    "anonymous": false,
+    "inputs": [
+      {
+        "indexed": true,
+        "internalType": "uint32",
+        "name": "autoConvertCycleId",
+        "type": "uint32"
+      },
+      {
+        "indexed": false,
+        "internalType": "uint40",
+        "name": "pauseUntilSeason",
+        "type": "uint40"
+      }
+    ],
+    "name": "AutoConvertResetPauseExpired",
+    "type": "event"
+  },
+  {
+    "anonymous": false,
+    "inputs": [
+      {
+        "indexed": true,
+        "internalType": "uint32",
+        "name": "autoConvertCycleId",
+        "type": "uint32"
+      },
+      {
+        "indexed": true,
+        "internalType": "uint32",
+        "name": "season",
+        "type": "uint32"
+      },
+      {
+        "indexed": false,
+        "internalType": "uint40",
+        "name": "triggeredAt",
+        "type": "uint40"
+      },
+      {
+        "indexed": false,
+        "internalType": "uint40",
+        "name": "previousPauseUntilSeason",
+        "type": "uint40"
+      },
+      {
+        "indexed": false,
+        "internalType": "uint40",
+        "name": "pauseUntilSeason",
+        "type": "uint40"
+      }
+    ],
+    "name": "AutoConvertResetPauseStarted",
+    "type": "event"
+  },
+  {
+    "anonymous": false,
+    "inputs": [
+      {
+        "indexed": true,
+        "internalType": "uint32",
+        "name": "autoConvertCycleId",
+        "type": "uint32"
+      },
+      {
+        "indexed": true,
+        "internalType": "uint32",
+        "name": "season",
+        "type": "uint32"
+      },
+      {
+        "indexed": false,
+        "internalType": "uint256",
+        "name": "previousReferencePriceUsd",
+        "type": "uint256"
+      },
+      {
+        "indexed": false,
+        "internalType": "uint256",
+        "name": "referencePriceUsd",
+        "type": "uint256"
+      },
+      {
+        "indexed": false,
+        "internalType": "uint256",
+        "name": "durationSeasons",
+        "type": "uint256"
+      },
+      {
+        "indexed": false,
+        "internalType": "uint256",
+        "name": "hourlyPriceFactor",
+        "type": "uint256"
+      },
+      {
+        "indexed": false,
+        "internalType": "uint16",
+        "name": "bufferBps",
+        "type": "uint16"
+      }
+    ],
+    "name": "AutoConvertScheduleReset",
+    "type": "event"
+  },
+  {
+    "anonymous": false,
+    "inputs": [
+      {
+        "indexed": true,
+        "internalType": "uint32",
+        "name": "autoConvertCycleId",
+        "type": "uint32"
+      },
+      {
+        "indexed": true,
+        "internalType": "uint32",
+        "name": "season",
+        "type": "uint32"
+      },
+      {
+        "indexed": false,
+        "internalType": "uint256",
+        "name": "referencePriceUsd",
+        "type": "uint256"
+      },
+      {
+        "indexed": false,
+        "internalType": "uint256",
+        "name": "durationSeasons",
+        "type": "uint256"
+      },
+      {
+        "indexed": false,
+        "internalType": "uint256",
+        "name": "hourlyPriceFactor",
+        "type": "uint256"
+      }
+    ],
+    "name": "AutoConvertScheduleStarted",
+    "type": "event"
+  },
+  {
+    "inputs": [
+      {
+        "internalType": "uint40",
+        "name": "pauseUntilSeason",
+        "type": "uint40"
+      }
+    ],
+    "name": "AutoConvertResetPaused",
+    "type": "error"
+  },
+  {
+    "anonymous": false,
+    "inputs": [
+      {
+        "indexed": true,
+        "internalType": "uint32",
+        "name": "autoConvertCycleId",
+        "type": "uint32"
+      },
+      {
+        "indexed": true,
+        "internalType": "address",
+        "name": "well",
+        "type": "address"
+      },
+      {
+        "indexed": true,
+        "internalType": "uint32",
+        "name": "season",
+        "type": "uint32"
+      },
+      {
+        "indexed": false,
+        "internalType": "uint256",
+        "name": "previousFloorLp",
+        "type": "uint256"
+      },
+      {
+        "indexed": false,
+        "internalType": "uint256",
+        "name": "floorLp",
+        "type": "uint256"
+      }
+    ],
+    "name": "AutoConvertPositionFloorReleased",
+    "type": "event"
+  },
+  {
+    "inputs": [],
+    "name": "AutoConvertAdmissionRequired",
+    "type": "error"
+  },
+  {
+    "anonymous": false,
+    "inputs": [
+      {
+        "indexed": true,
+        "internalType": "address",
+        "name": "well",
+        "type": "address"
+      },
+      {
+        "indexed": false,
+        "internalType": "uint32",
+        "name": "configVersion",
+        "type": "uint32"
+      }
+    ],
+    "name": "AutoConvertWhitelistChanged",
+    "type": "event"
+  },
+  {
+    "inputs": [],
+    "name": "AutoConvertInsufficientSunriseGas",
+    "type": "error"
+  },
+  {
+    "inputs": [],
+    "name": "AutoConvertSunriseWindowUnavailable",
+    "type": "error"
+  },
+  {
+    "inputs": [],
+    "name": "EligibilityOverflow",
+    "type": "error"
+  },
+  {
+    "inputs": [],
+    "name": "FlowAlreadyEnabled",
+    "type": "error"
+  },
+  {
+    "inputs": [],
+    "name": "IncompleteFlowCoverage",
+    "type": "error"
+  },
+  {
+    "inputs": [],
+    "name": "InvalidFlowConfiguration",
+    "type": "error"
+  },
+  {
+    "inputs": [],
+    "name": "InvalidObservationIdentity",
+    "type": "error"
+  },
+  {
+    "inputs": [],
+    "name": "InvalidPolicy",
+    "type": "error"
+  },
+  {
+    "inputs": [],
+    "name": "NotInitialized",
+    "type": "error"
+  },
+  {
+    "anonymous": false,
+    "inputs": [
+      {
+        "indexed": false,
+        "internalType": "enum LibAutoConvertFlowStorage.PriceAggregation",
+        "name": "aggregation",
+        "type": "uint8"
+      }
+    ],
+    "name": "AutoConvertFlowEnabled",
+    "type": "event"
+  },
+  {
+    "anonymous": false,
+    "inputs": [
+      {
+        "indexed": false,
+        "internalType": "uint40",
+        "name": "openedAt",
+        "type": "uint40"
+      },
+      {
+        "indexed": false,
+        "internalType": "uint40",
+        "name": "closedAt",
+        "type": "uint40"
+      },
+      {
+        "indexed": false,
+        "internalType": "int256",
+        "name": "netFlowUsd",
+        "type": "int256"
+      },
+      {
+        "indexed": false,
+        "internalType": "int256",
+        "name": "averageHourlyFlowUsd",
+        "type": "int256"
+      },
+      {
+        "indexed": false,
+        "internalType": "bool",
+        "name": "ready",
+        "type": "bool"
+      }
+    ],
+    "name": "AutoConvertFlowWindowUpdated",
+    "type": "event"
+  },
+  {
+    "anonymous": false,
+    "inputs": [
+      {
+        "indexed": true,
+        "internalType": "uint32",
+        "name": "season",
+        "type": "uint32"
+      },
+      {
+        "indexed": false,
+        "internalType": "uint256",
+        "name": "requiredChillFactor",
+        "type": "uint256"
+      },
+      {
+        "indexed": false,
+        "internalType": "uint256",
+        "name": "initialChillFactor",
+        "type": "uint256"
+      }
+    ],
+    "name": "AutoConvertLaunchCreditApplied",
+    "type": "event"
+  },
+  {
+    "anonymous": false,
+    "inputs": [
+      {
+        "indexed": true,
+        "internalType": "uint32",
+        "name": "season",
+        "type": "uint32"
+      },
+      {
+        "indexed": false,
+        "internalType": "bool",
+        "name": "paused",
+        "type": "bool"
+      },
+      {
+        "indexed": false,
+        "internalType": "uint256",
+        "name": "averageOutflowUsd",
+        "type": "uint256"
+      },
+      {
+        "indexed": false,
+        "internalType": "uint256",
+        "name": "allowanceUsd",
+        "type": "uint256"
+      }
+    ],
+    "name": "AutoConvertOutflowPauseChanged",
+    "type": "event"
+  },
+  {
+    "inputs": [
+      {
+        "internalType": "address",
+        "name": "well",
+        "type": "address"
+      }
+    ],
+    "name": "AutoConvertAssetDeltaMismatch",
+    "type": "error"
+  },
+  {
+    "inputs": [],
+    "name": "AutoConvertInitialFlowNotReady",
+    "type": "error"
+  },
+  {
+    "inputs": [
+      {
+        "internalType": "uint256",
+        "name": "expected",
+        "type": "uint256"
+      },
+      {
+        "internalType": "uint256",
+        "name": "actual",
+        "type": "uint256"
+      }
+    ],
+    "name": "AutoConvertInvalidPlanLength",
+    "type": "error"
+  },
+  {
+    "inputs": [
+      {
+        "internalType": "address",
+        "name": "well",
+        "type": "address"
+      },
+      {
+        "internalType": "uint256",
+        "name": "supplied",
+        "type": "uint256"
+      },
+      {
+        "internalType": "uint256",
+        "name": "canonical",
+        "type": "uint256"
+      }
+    ],
+    "name": "AutoConvertNonCanonicalAmount",
+    "type": "error"
+  },
+  {
+    "inputs": [
+      {
+        "internalType": "uint40",
+        "name": "observationTimestamp",
+        "type": "uint40"
+      }
+    ],
+    "name": "AutoConvertOutflowPaused",
+    "type": "error"
+  },
+  {
+    "inputs": [],
+    "name": "AutoConvertUnprovenInventoryLimit",
+    "type": "error"
+  },
+  {
+    "inputs": [],
+    "name": "Stable2NoConvergence",
+    "type": "error"
+  },
+  {
+    "inputs": [],
+    "name": "Stable2OutsideDomain",
+    "type": "error"
   },
   {
     "anonymous": false,
@@ -10864,11 +15147,6 @@
     "type": "function"
   },
   {
-    "inputs": [],
-    "name": "MathOverflowedMulDiv",
-    "type": "error"
-  },
-  {
     "anonymous": false,
     "inputs": [
       {
@@ -10987,7 +15265,7 @@
     "outputs": [
       {
         "internalType": "uint256",
-        "name": "",
+        "name": "reward",
         "type": "uint256"
       }
     ],
@@ -11048,7 +15326,7 @@
     "outputs": [
       {
         "internalType": "uint256",
-        "name": "",
+        "name": "reward",
         "type": "uint256"
       }
     ],
@@ -11599,6 +15877,11 @@
     ],
     "stateMutability": "view",
     "type": "function"
+  },
+  {
+    "inputs": [],
+    "name": "LpDistributionSunriseOnly",
+    "type": "error"
   },
   {
     "inputs": [
@@ -12295,6 +16578,316 @@
     "type": "function"
   },
   {
+    "inputs": [
+      {
+        "components": [
+          {
+            "internalType": "address",
+            "name": "account",
+            "type": "address"
+          },
+          {
+            "internalType": "address",
+            "name": "well",
+            "type": "address"
+          },
+          {
+            "internalType": "int96",
+            "name": "stem",
+            "type": "int96"
+          },
+          {
+            "internalType": "uint256",
+            "name": "amount",
+            "type": "uint256"
+          }
+        ],
+        "internalType": "struct IAutoConvert.PositionRequest[]",
+        "name": "positions",
+        "type": "tuple[]"
+      }
+    ],
+    "name": "mockExecuteAutoConvert",
+    "outputs": [
+      {
+        "components": [
+          {
+            "internalType": "address",
+            "name": "well",
+            "type": "address"
+          },
+          {
+            "internalType": "uint256",
+            "name": "lpAmount",
+            "type": "uint256"
+          },
+          {
+            "internalType": "uint256",
+            "name": "beanAmount",
+            "type": "uint256"
+          },
+          {
+            "internalType": "uint256",
+            "name": "bdvConverted",
+            "type": "uint256"
+          }
+        ],
+        "internalType": "struct IAutoConvert.WellResult[]",
+        "name": "results",
+        "type": "tuple[]"
+      },
+      {
+        "internalType": "uint256",
+        "name": "totalBdvConverted",
+        "type": "uint256"
+      }
+    ],
+    "stateMutability": "payable",
+    "type": "function"
+  },
+  {
+    "inputs": [],
+    "name": "mockExecuteAutoConvertAutomatic",
+    "outputs": [
+      {
+        "components": [
+          {
+            "internalType": "address",
+            "name": "well",
+            "type": "address"
+          },
+          {
+            "internalType": "uint256",
+            "name": "lpAmount",
+            "type": "uint256"
+          },
+          {
+            "internalType": "uint256",
+            "name": "beanAmount",
+            "type": "uint256"
+          },
+          {
+            "internalType": "uint256",
+            "name": "bdvConverted",
+            "type": "uint256"
+          }
+        ],
+        "internalType": "struct IAutoConvert.WellResult[]",
+        "name": "results",
+        "type": "tuple[]"
+      },
+      {
+        "internalType": "uint256",
+        "name": "totalBdvConverted",
+        "type": "uint256"
+      }
+    ],
+    "stateMutability": "payable",
+    "type": "function"
+  },
+  {
+    "inputs": [
+      {
+        "internalType": "address",
+        "name": "well",
+        "type": "address"
+      },
+      {
+        "internalType": "uint256",
+        "name": "maxSteps",
+        "type": "uint256"
+      }
+    ],
+    "name": "mockReleaseAutoConvertFloor",
+    "outputs": [
+      {
+        "components": [
+          {
+            "internalType": "address",
+            "name": "account",
+            "type": "address"
+          },
+          {
+            "internalType": "address",
+            "name": "well",
+            "type": "address"
+          },
+          {
+            "internalType": "int96",
+            "name": "stem",
+            "type": "int96"
+          },
+          {
+            "internalType": "uint256",
+            "name": "amount",
+            "type": "uint256"
+          }
+        ],
+        "internalType": "struct IAutoConvert.PositionRequest",
+        "name": "",
+        "type": "tuple"
+      },
+      {
+        "internalType": "bool",
+        "name": "",
+        "type": "bool"
+      }
+    ],
+    "stateMutability": "nonpayable",
+    "type": "function"
+  },
+  {
+    "inputs": [
+      {
+        "internalType": "uint256",
+        "name": "floorLp",
+        "type": "uint256"
+      }
+    ],
+    "name": "mockSetAutoConvertCyclePositionFloor",
+    "outputs": [],
+    "stateMutability": "nonpayable",
+    "type": "function"
+  },
+  {
+    "inputs": [
+      {
+        "internalType": "address",
+        "name": "well",
+        "type": "address"
+      },
+      {
+        "internalType": "uint256",
+        "name": "floorLp",
+        "type": "uint256"
+      }
+    ],
+    "name": "mockSetAutoConvertDustFloor",
+    "outputs": [],
+    "stateMutability": "nonpayable",
+    "type": "function"
+  },
+  {
+    "inputs": [
+      {
+        "internalType": "uint256",
+        "name": "reserve",
+        "type": "uint256"
+      },
+      {
+        "internalType": "uint256",
+        "name": "fixedAmount",
+        "type": "uint256"
+      },
+      {
+        "internalType": "uint16",
+        "name": "bps",
+        "type": "uint16"
+      },
+      {
+        "internalType": "bool",
+        "name": "configured",
+        "type": "bool"
+      }
+    ],
+    "name": "mockSetAutoConvertLegacyRewards",
+    "outputs": [],
+    "stateMutability": "nonpayable",
+    "type": "function"
+  },
+  {
+    "inputs": [
+      {
+        "internalType": "uint256",
+        "name": "valueUsd",
+        "type": "uint256"
+      }
+    ],
+    "name": "mockSetAutoConvertMinExecutionValueUsd",
+    "outputs": [],
+    "stateMutability": "nonpayable",
+    "type": "function"
+  },
+  {
+    "inputs": [
+      {
+        "internalType": "address",
+        "name": "well",
+        "type": "address"
+      },
+      {
+        "internalType": "int256",
+        "name": "wellTwaDeltaB",
+        "type": "int256"
+      },
+      {
+        "internalType": "uint256",
+        "name": "beanUsdPrice",
+        "type": "uint256"
+      },
+      {
+        "internalType": "bool",
+        "name": "valid",
+        "type": "bool"
+      }
+    ],
+    "name": "mockSetAutoConvertObservation",
+    "outputs": [],
+    "stateMutability": "nonpayable",
+    "type": "function"
+  },
+  {
+    "inputs": [
+      {
+        "internalType": "int256",
+        "name": "wellTwaDeltaB",
+        "type": "int256"
+      },
+      {
+        "internalType": "uint256",
+        "name": "beanUsdPrice",
+        "type": "uint256"
+      },
+      {
+        "internalType": "bool",
+        "name": "valid",
+        "type": "bool"
+      }
+    ],
+    "name": "mockSetAutoConvertObservations",
+    "outputs": [],
+    "stateMutability": "nonpayable",
+    "type": "function"
+  },
+  {
+    "inputs": [
+      {
+        "internalType": "int256",
+        "name": "wellTwaDeltaB",
+        "type": "int256"
+      },
+      {
+        "internalType": "uint256",
+        "name": "beanUsdPrice",
+        "type": "uint256"
+      },
+      {
+        "internalType": "bool",
+        "name": "valid",
+        "type": "bool"
+      },
+      {
+        "internalType": "uint256",
+        "name": "beanReserveDiscountBps",
+        "type": "uint256"
+      }
+    ],
+    "name": "mockSetAutoConvertObservationsWithReferenceBeanDiscount",
+    "outputs": [],
+    "stateMutability": "nonpayable",
+    "type": "function"
+  },
+  {
     "anonymous": false,
     "inputs": [
       {
@@ -12878,67 +17471,98 @@
   {
     "inputs": [
       {
-        "internalType": "uint256",
-        "name": "overallCappedDeltaB",
-        "type": "uint256"
-      },
-      {
-        "internalType": "uint256",
-        "name": "overallAmountInDirectionOfPeg",
-        "type": "uint256"
-      },
+        "internalType": "uint128",
+        "name": "amount",
+        "type": "uint128"
+      }
+    ],
+    "name": "earnMigrationPinto",
+    "outputs": [],
+    "stateMutability": "nonpayable",
+    "type": "function"
+  },
+  {
+    "inputs": [
       {
         "internalType": "address",
-        "name": "inputToken",
+        "name": "token",
         "type": "address"
       },
       {
-        "internalType": "uint256",
-        "name": "inputTokenAmountInDirectionOfPeg",
-        "type": "uint256"
+        "internalType": "uint128",
+        "name": "amount",
+        "type": "uint128"
       },
       {
+        "internalType": "uint128",
+        "name": "bdv",
+        "type": "uint128"
+      }
+    ],
+    "name": "germinateMigrationAmount",
+    "outputs": [],
+    "stateMutability": "nonpayable",
+    "type": "function"
+  },
+  {
+    "inputs": [
+      {
         "internalType": "address",
-        "name": "outputToken",
+        "name": "account",
         "type": "address"
       },
       {
-        "internalType": "uint256",
-        "name": "outputTokenAmountInDirectionOfPeg",
-        "type": "uint256"
-      }
-    ],
-    "name": "calculateConvertCapacityPenaltyE",
-    "outputs": [
-      {
-        "internalType": "uint256",
-        "name": "cumulativePenalty",
-        "type": "uint256"
+        "internalType": "address",
+        "name": "token",
+        "type": "address"
       },
       {
-        "components": [
-          {
-            "internalType": "uint256",
-            "name": "inputToken",
-            "type": "uint256"
-          },
-          {
-            "internalType": "uint256",
-            "name": "outputToken",
-            "type": "uint256"
-          },
-          {
-            "internalType": "uint256",
-            "name": "overall",
-            "type": "uint256"
-          }
-        ],
-        "internalType": "struct LibConvert.PenaltyData",
-        "name": "pdCapacity",
-        "type": "tuple"
+        "internalType": "int96",
+        "name": "stem",
+        "type": "int96"
+      },
+      {
+        "internalType": "uint128",
+        "name": "amount",
+        "type": "uint128"
       }
     ],
-    "stateMutability": "view",
+    "name": "removeMigrationCrate",
+    "outputs": [],
+    "stateMutability": "nonpayable",
+    "type": "function"
+  },
+  {
+    "inputs": [
+      {
+        "internalType": "address",
+        "name": "account",
+        "type": "address"
+      },
+      {
+        "internalType": "address",
+        "name": "token",
+        "type": "address"
+      },
+      {
+        "internalType": "int96",
+        "name": "stem",
+        "type": "int96"
+      },
+      {
+        "internalType": "uint128",
+        "name": "amount",
+        "type": "uint128"
+      },
+      {
+        "internalType": "uint128",
+        "name": "bdv",
+        "type": "uint128"
+      }
+    ],
+    "name": "seedMigrationCrate",
+    "outputs": [],
+    "stateMutability": "nonpayable",
     "type": "function"
   },
   {
@@ -13115,6 +17739,24 @@
         "internalType": "int256",
         "name": "deltaB",
         "type": "int256"
+      }
+    ],
+    "stateMutability": "nonpayable",
+    "type": "function"
+  },
+  {
+    "inputs": [],
+    "name": "captureECycle",
+    "outputs": [
+      {
+        "internalType": "int256",
+        "name": "deltaB",
+        "type": "int256"
+      },
+      {
+        "internalType": "bool",
+        "name": "cycleComplete",
+        "type": "bool"
       }
     ],
     "stateMutability": "nonpayable",
@@ -13933,19 +18575,6 @@
       }
     ],
     "name": "setNextSowTimeE",
-    "outputs": [],
-    "stateMutability": "nonpayable",
-    "type": "function"
-  },
-  {
-    "inputs": [
-      {
-        "internalType": "uint256",
-        "name": "capacity",
-        "type": "uint256"
-      }
-    ],
-    "name": "setOverallConvertCapacityUsedForBlock",
     "outputs": [],
     "stateMutability": "nonpayable",
     "type": "function"

@@ -179,12 +179,6 @@ interface IMockFBeanstalk {
         uint128 bdv;
     }
 
-    struct PenaltyData {
-        uint256 inputToken;
-        uint256 outputToken;
-        uint256 overall;
-    }
-
     struct PerWellPlenty {
         uint256 plentyPerRoot;
         uint256 plenty;
@@ -486,6 +480,7 @@ interface IMockFBeanstalk {
         uint256 beans
     );
     event ShipmentRoutesSet(ShipmentRoute[] newShipmentRoutes);
+    event ShipmentBurned(ShipmentRecipient indexed recipient, uint256 burnedAmount, bytes data);
     event Soil(uint32 indexed season, uint256 soil);
     event Sow(address indexed account, uint256 fieldId, uint256 index, uint256 beans, uint256 pods);
     event StalkBalanceChanged(address indexed account, int256 delta, int256 deltaRoots);
@@ -736,23 +731,6 @@ interface IMockFBeanstalk {
         address token,
         uint256 percentOfDepositedBdv
     ) external view returns (uint256);
-
-    function calculateConvertCapacityPenaltyE(
-        uint256 overallCappedDeltaB,
-        uint256 overallAmountInDirectionOfPeg,
-        address inputToken,
-        uint256 inputTokenAmountInDirectionOfPeg,
-        address outputToken,
-        uint256 outputTokenAmountInDirectionOfPeg
-    )
-        external
-        view
-        returns (
-            uint256 cumulativePenalty,
-            PenaltyData memory pdCapacity,
-            address targetWell,
-            uint256[] memory targetWellReserves
-        );
 
     function calculateDeltaBFromReserves(
         address well,
@@ -1405,6 +1383,12 @@ interface IMockFBeanstalk {
         int96 stem
     ) external view returns (uint256 grownStalk);
 
+    function eligibleGrownStalkForDeposit(
+        address account,
+        address token,
+        int96 stem
+    ) external view returns (uint256);
+
     function harvest(uint256 fieldId, uint256[] memory plots, uint8 mode) external payable;
 
     function harvestableIndex(uint256 fieldId) external view returns (uint256);
@@ -2020,8 +2004,6 @@ interface IMockFBeanstalk {
     function wrapEth(uint256 amount, uint8 mode) external payable;
 
     function getMaxTotalGaugePoints() external view returns (uint256);
-
-    function setOverallConvertCapacityUsedForBlock(uint256 capacity) external;
 
     function downPenalizedGrownStalk(
         address well,

@@ -350,6 +350,412 @@ contract GaugeTest is TestHelper {
 
     ////////////////////// BEAN <> N LP GAUGE //////////////////////
 
+    function testEmptyWellKeepsStoredGaugePointsOutsideActiveBudget() public {
+        address[] memory wells = bs.getWhitelistedWellLpTokens();
+        address activeWell = wells[0];
+        address emptyWell = wells[1];
+        depositForUser(users[1], activeWell, 1 ether);
+        passGermination();
+
+        uint256 emptyWellPoints = bs.getGaugePoints(emptyWell);
+        uint256 gaugePointBudget = bs.getMaxTotalGaugePoints();
+        assertGt(emptyWellPoints, 0);
+        assertGt(bs.getTotalDepositedBdv(activeWell), 0);
+        assertEq(bs.getTotalDepositedBdv(emptyWell), 0);
+
+        bs.stepSeedGauge();
+
+        assertEq(bs.getGaugePoints(activeWell), gaugePointBudget);
+        assertEq(bs.getGaugePoints(emptyWell), emptyWellPoints);
+        assertEq(bs.getGaugePointsPerBdvForWell(emptyWell), 0);
+        assertEq(bs.tokenSettings(emptyWell).stalkEarnedPerSeason, 1);
+        assertEq(
+            bs.getGrownStalkIssuedPerGp(),
+            (bs.getGrownStalkIssuedPerSeason() * 1e18) / gaugePointBudget
+        );
+    }
+
+    function testDustWellKeepsStoredGaugePoints() public {
+        address[] memory wells = bs.getWhitelistedWellLpTokens();
+        address activeWell = wells[0];
+        address dustWell = wells[1];
+        depositForUser(users[1], activeWell, 1 ether);
+        // Deposit normally, then withdraw all but a dust balance of LP.
+        int96 dustStem = bs.stemTipForToken(dustWell);
+        uint256 dustLp = depositForUser(users[2], dustWell, 1 ether);
+        vm.prank(users[2]);
+        bs.withdrawDeposit(dustWell, dustStem, dustLp - dustLp / 1e9, 0);
+        passGermination();
+
+        uint256 dustBdv = bs.getTotalDepositedBdv(dustWell);
+        uint256 totalBdv = bs.getTotalDepositedBdv(activeWell) + dustBdv;
+        // The dust Well holds BDV, but its percentage share rounds to zero.
+        assertGt(dustBdv, 0, "dust Well has BDV");
+        assertEq((dustBdv * 100e6) / totalBdv, 0, "dust share rounds to zero");
+
+        uint256 dustWellPoints = bs.getGaugePoints(dustWell);
+        assertGt(dustWellPoints, 0);
+
+        bs.stepSeedGauge();
+
+        assertEq(bs.getGaugePoints(activeWell), bs.getMaxTotalGaugePoints());
+        assertEq(bs.getGaugePoints(dustWell), dustWellPoints, "dust Well keeps its points");
+        assertEq(bs.getGaugePointsPerBdvForWell(dustWell), 0);
+    }
+
+    /// @dev A Well below the minimum share must not set the Seeds of the other LP tokens.
+    function testWellBelowMinimumShareDoesNotTakeSeeds() public {
+        address[] memory wells = bs.getWhitelistedWellLpTokens();
+        address user = users[2];
+        depositForUser(users[1], wells[0], 1000 ether);
+        int96 stem = bs.stemTipForToken(wells[1]);
+        uint256 lp = depositForUser(user, wells[1], 1000 ether);
+        passGermination();
+        bs.stepSeedGauge();
+        uint256 seeds = bs.tokenSettings(wells[0]).stalkEarnedPerSeason;
+
+        // Withdraw until slightly more than 1% of the LP BDV is left: the Well still counts.
+        vm.prank(user);
+        bs.withdrawDeposit(wells[1], stem, lp - (lp * 102) / 10000, 0);
+        assertGt(_shareOfLpBdv(wells), 1e6);
+        uint256 snapshot = vm.snapshotState();
+        bs.stepSeedGauge();
+        assertGt(bs.getGaugePointsPerBdvForWell(wells[1]), 0);
+        assertGt(bs.tokenSettings(wells[1]).stalkEarnedPerSeason, 1);
+        vm.revertToState(snapshot);
+
+        // Slightly less than 1%: like an empty Well.
+        uint256 points = bs.getGaugePoints(wells[1]);
+        vm.prank(user);
+        bs.withdrawDeposit(wells[1], stem, (lp * 4) / 10000, 0);
+        assertLt(_shareOfLpBdv(wells), 1e6);
+        assertGt(_shareOfLpBdv(wells), 0.97e6);
+        assertEq(bs.getGaugePointsWithParams(wells[1]), points);
+        bs.stepSeedGauge();
+        assertEq(bs.getGaugePointsPerBdvForWell(wells[1]), 0);
+        assertEq(bs.getGaugePoints(wells[1]), points, "keeps its points");
+        assertEq(bs.tokenSettings(wells[1]).stalkEarnedPerSeason, 1);
+        assertEq(bs.getGaugePoints(wells[0]), bs.getMaxTotalGaugePoints());
+        assertGe(bs.tokenSettings(wells[0]).stalkEarnedPerSeason, seeds, "other Well keeps Seeds");
+    }
+
+    /// @dev Share of `wells[1]` in the LP BDV of two Wells, 1e6 = 1%.
+    function _shareOfLpBdv(address[] memory wells) private view returns (uint256) {
+        uint256 bdv = bs.getTotalDepositedBdv(wells[1]);
+        return (bdv * 100e6) / (bdv + bs.getTotalDepositedBdv(wells[0]));
+    }
+
+    /// @dev A dust Well is treated exactly like an empty one: other Wells' new points are
+    /// the same whether the third Well holds dust or nothing.
+    function testDustWellDoesNotAffectOtherWellsAllocation() public {
+        deployExtraWells(true, false);
+        addLiquidityToWell(BEAN_USDC_WELL, 10_000e6, 10_000e6);
+        _whitelistLikeExistingWell(BEAN_USDC_WELL, USDC_USD_CHAINLINK_PRICE_AGGREGATOR);
+        // Oracle-backed USD prices for every Well are needed before the gauge updates.
+        season.siloSunrise(0);
+        address[] memory wells = bs.getWhitelistedWellLpTokens();
+        assertEq(wells.length, 3, "needs three Wells");
+        assertEq(wells[2], BEAN_USDC_WELL);
+        // Give the three Wells targets that sum to 100%.
+        uint64[3] memory targets = [uint64(30e6), 30e6, 40e6];
+        for (uint256 i; i < 3; ++i) {
+            IMockFBeanstalk.AssetSettings memory settings = bs.tokenSettings(wells[i]);
+            vm.prank(deployer);
+            bs.updateGaugeForToken(
+                wells[i],
+                targets[i],
+                settings.gaugePointImplementation,
+                settings.liquidityWeightImplementation
+            );
+        }
+        depositForUser(users[1], wells[0], 1 ether);
+        depositForUser(users[1], wells[1], 3 ether);
+        int96 dustStem = bs.stemTipForToken(wells[2]);
+        uint256 dustLp = depositForUser(users[2], wells[2], 1000e6);
+        uint256 dustLeft = dustLp / 1e9;
+        vm.prank(users[2]);
+        bs.withdrawDeposit(wells[2], dustStem, dustLp - dustLeft, 0);
+        passGermination();
+        assertGt(bs.getTotalDepositedBdv(wells[2]), 0, "dust Well has BDV");
+
+        uint256 previewWithDust0 = bs.getGaugePointsWithParams(wells[0]);
+        uint256 previewWithDust1 = bs.getGaugePointsWithParams(wells[1]);
+        assertEq(
+            bs.getGaugePointsWithParams(wells[2]),
+            bs.getGaugePoints(wells[2]),
+            "dust Well keeps stored points in preview"
+        );
+
+        uint256 snapshot = vm.snapshotState();
+        bs.stepSeedGauge();
+        uint256 withDust0 = bs.getGaugePoints(wells[0]);
+        uint256 withDust1 = bs.getGaugePoints(wells[1]);
+        vm.revertToState(snapshot);
+
+        vm.prank(users[2]);
+        bs.withdrawDeposit(wells[2], dustStem, dustLeft, 0);
+        assertEq(bs.getTotalDepositedBdv(wells[2]), 0, "third Well empty");
+        assertEq(
+            previewWithDust0,
+            bs.getGaugePointsWithParams(wells[0]),
+            "first Well preview unaffected by dust"
+        );
+        assertEq(
+            previewWithDust1,
+            bs.getGaugePointsWithParams(wells[1]),
+            "second Well preview unaffected by dust"
+        );
+        bs.stepSeedGauge();
+
+        assertEq(withDust0, bs.getGaugePoints(wells[0]), "first Well unaffected by dust");
+        assertEq(withDust1, bs.getGaugePoints(wells[1]), "second Well unaffected by dust");
+    }
+
+    /// @dev With two equally sized active Wells targeting 30% each and a dust Well targeting 40%,
+    /// both `getGaugePointsWithParams` and Sunrise normalize the active targets to 50% each so
+    /// neither active Well is predicted to decrease.
+    function testGaugePreviewNormalizesActiveTargetsWhenDustWellPresent() public {
+        deployExtraWells(true, false);
+        addLiquidityToWell(BEAN_USDC_WELL, 10_000e6, 10_000e6);
+        _whitelistLikeExistingWell(BEAN_USDC_WELL, USDC_USD_CHAINLINK_PRICE_AGGREGATOR);
+        season.siloSunrise(0);
+        address[] memory wells = bs.getWhitelistedWellLpTokens();
+        assertEq(wells.length, 3, "needs three Wells");
+
+        uint64[3] memory targets = [uint64(30e6), 30e6, 40e6];
+        for (uint256 i; i < 3; ++i) {
+            IMockFBeanstalk.AssetSettings memory settings = bs.tokenSettings(wells[i]);
+            vm.prank(deployer);
+            bs.updateGaugeForToken(
+                wells[i],
+                targets[i],
+                settings.gaugePointImplementation,
+                settings.liquidityWeightImplementation
+            );
+        }
+
+        // Deposit equal BDV into the two active Wells (50% / 50% active share).
+        {
+            depositForUser(users[1], wells[0], 1 ether);
+            depositForUser(users[1], wells[1], 1 ether);
+
+            int96 dustStem = bs.stemTipForToken(wells[2]);
+            uint256 dustLp = depositForUser(users[2], wells[2], 1000e6);
+            vm.prank(users[2]);
+            bs.withdrawDeposit(wells[2], dustStem, dustLp - dustLp / 1e9, 0);
+            passGermination();
+        }
+
+        {
+            uint256 bdv0 = bs.getTotalDepositedBdv(wells[0]);
+            uint256 bdv1 = bs.getTotalDepositedBdv(wells[1]);
+            uint256 dustBdv = bs.getTotalDepositedBdv(wells[2]);
+            assertGt(dustBdv, 0, "dust Well has BDV");
+            assertEq((dustBdv * 100e6) / (bdv0 + bdv1 + dustBdv), 0, "dust share rounds to zero");
+            assertApproxEqAbs(
+                (bdv0 * 100e6) / (bdv0 + bdv1),
+                50e6,
+                1,
+                "well 0 at 50% active share"
+            );
+            assertApproxEqAbs(
+                (bdv1 * 100e6) / (bdv0 + bdv1),
+                50e6,
+                1,
+                "well 1 at 50% active share"
+            );
+        }
+
+        uint256 gpBefore0 = bs.getGaugePoints(wells[0]);
+        uint256 gpBefore1 = bs.getGaugePoints(wells[1]);
+        uint256 gpBeforeDust = bs.getGaugePoints(wells[2]);
+
+        // Preview normalizes active targets (30% / 60% = 50%), leaving both active Wells unchanged.
+        assertEq(
+            bs.getGaugePointsWithParams(wells[0]),
+            gpBefore0,
+            "well 0 preview matches 50% normalized target"
+        );
+        assertEq(
+            bs.getGaugePointsWithParams(wells[1]),
+            gpBefore1,
+            "well 1 preview matches 50% normalized target"
+        );
+        assertEq(
+            bs.getGaugePointsWithParams(wells[2]),
+            gpBeforeDust,
+            "dust Well preview preserves stored points"
+        );
+
+        bs.stepSeedGauge();
+        uint256 halfMax = bs.getMaxTotalGaugePoints() / 2;
+        assertEq(bs.getGaugePoints(wells[0]), halfMax, "well 0 normalized to 50% of budget");
+        assertEq(bs.getGaugePoints(wells[1]), halfMax, "well 1 normalized to 50% of budget");
+        assertEq(bs.getGaugePoints(wells[2]), gpBeforeDust, "dust Well unchanged at Sunrise");
+
+        // Once normalized, preview and a subsequent Sunrise both keep each active Well at 50%.
+        assertEq(bs.getGaugePointsWithParams(wells[0]), halfMax, "well 0 preview stays at 50%");
+        assertEq(bs.getGaugePointsWithParams(wells[1]), halfMax, "well 1 preview stays at 50%");
+        bs.stepSeedGauge();
+        assertEq(bs.getGaugePoints(wells[0]), halfMax, "well 0 unchanged on next Sunrise");
+        assertEq(bs.getGaugePoints(wells[1]), halfMax, "well 1 unchanged on next Sunrise");
+        assertEq(bs.getGaugePoints(wells[2]), gpBeforeDust, "dust Well still unchanged");
+    }
+
+    /// @dev Sunrise must succeed when the only positive-target Well holds dust (rounded to 0%
+    /// BDV share) and the remaining active Well has a 0% target.
+    function testSunriseSucceedsWhenDustLeavesOnlyZeroTargetWellActive() public {
+        address[] memory wells = bs.getWhitelistedWellLpTokens();
+        address zeroTargetWell = wells[0];
+        address dustWell = wells[1];
+
+        IMockFBeanstalk.AssetSettings memory zeroSettings = bs.tokenSettings(zeroTargetWell);
+        IMockFBeanstalk.AssetSettings memory dustSettings = bs.tokenSettings(dustWell);
+        vm.startPrank(deployer);
+        bs.updateGaugeForToken(
+            zeroTargetWell,
+            0,
+            zeroSettings.gaugePointImplementation,
+            zeroSettings.liquidityWeightImplementation
+        );
+        bs.updateGaugeForToken(
+            dustWell,
+            100e6,
+            dustSettings.gaugePointImplementation,
+            dustSettings.liquidityWeightImplementation
+        );
+        vm.stopPrank();
+
+        depositForUser(users[1], zeroTargetWell, 1 ether);
+        int96 dustStem = bs.stemTipForToken(dustWell);
+        uint256 dustLp = depositForUser(users[2], dustWell, 1 ether);
+        vm.prank(users[2]);
+        bs.withdrawDeposit(dustWell, dustStem, dustLp - dustLp / 1e9, 0);
+        passGermination();
+
+        uint256 dustBdv = bs.getTotalDepositedBdv(dustWell);
+        uint256 totalBdv = bs.getTotalDepositedBdv(zeroTargetWell) + dustBdv;
+        assertGt(dustBdv, 0, "dust Well has BDV");
+        assertEq((dustBdv * 100e6) / totalBdv, 0, "dust share rounds to zero");
+
+        uint256 seasonBefore = bs.season();
+        uint256 zeroTargetGpBefore = bs.getGaugePoints(zeroTargetWell);
+        uint256 dustGpBefore = bs.getGaugePoints(dustWell);
+        uint256 zeroTargetSeedsBefore = bs.tokenSettings(zeroTargetWell).stalkEarnedPerSeason;
+        uint256 beanSeedsBefore = bs.tokenSettings(BEAN).stalkEarnedPerSeason;
+
+        assertEq(
+            bs.getGaugePointsWithParams(zeroTargetWell),
+            zeroTargetGpBefore,
+            "preview skips without dividing by zero"
+        );
+
+        warpToNextSeasonAndUpdateOracles();
+        bs.gm(users[1], 0);
+
+        assertEq(bs.season(), seasonBefore + 1, "Sunrise should advance season");
+        assertEq(bs.getGaugePoints(zeroTargetWell), zeroTargetGpBefore, "zero-target GP preserved");
+        assertEq(bs.getGaugePoints(dustWell), dustGpBefore, "dust Well GP preserved");
+        assertEq(
+            bs.tokenSettings(zeroTargetWell).stalkEarnedPerSeason,
+            zeroTargetSeedsBefore,
+            "LP seeds preserved when gauge skipped"
+        );
+        assertEq(
+            bs.tokenSettings(BEAN).stalkEarnedPerSeason,
+            beanSeedsBefore,
+            "Bean seeds preserved when gauge skipped"
+        );
+    }
+
+    /// @dev A Well that was empty for a Season keeps its stored gauge points and immediately
+    /// earns above-minimum growth when it re-enters inside the target deadband.
+    function testEmptyWellReentryInsideDeadbandEarnsAboveMinimumGrowth() public {
+        address[] memory wells = bs.getWhitelistedWellLpTokens();
+        address activeWell = wells[0];
+        address returningWell = wells[1];
+
+        // Configure equal 50/50 targets so equal deposits land squarely inside the 10% deadband.
+        for (uint256 i; i < 2; ++i) {
+            IMockFBeanstalk.AssetSettings memory settings = bs.tokenSettings(wells[i]);
+            vm.prank(deployer);
+            bs.updateGaugeForToken(
+                wells[i],
+                50e6,
+                settings.gaugePointImplementation,
+                settings.liquidityWeightImplementation
+            );
+        }
+
+        depositForUser(users[1], activeWell, 1 ether);
+        passGermination();
+        assertEq(bs.getTotalDepositedBdv(returningWell), 0, "returning Well starts empty");
+
+        // Run a Season while returningWell is empty.
+        bs.stepSeedGauge();
+        uint256 retainedPoints = bs.getGaugePoints(returningWell);
+        assertGt(retainedPoints, 0, "empty Well retains non-zero gauge points");
+        assertEq(
+            bs.tokenSettings(returningWell).stalkEarnedPerSeason,
+            1,
+            "empty Well at min growth"
+        );
+
+        // Re-enter returningWell with an equal BDV share (50%, inside the deadband).
+        uint256 activeBdv = bs.getTotalDepositedBdv(activeWell);
+        uint256 returningNonBeanUsd = bs.getTokenUsdPrice(
+            address(IWell(returningWell).tokens()[1])
+        );
+        uint256 nonBeanAmount = (activeBdv * 1 ether) / (2 * returningNonBeanUsd);
+        depositForUser(users[2], returningWell, nonBeanAmount);
+        passGermination();
+
+        uint256 returningBdv = bs.getTotalDepositedBdv(returningWell);
+        uint256 percentShare = (returningBdv * 100e6) / (activeBdv + returningBdv);
+        assertGe(percentShare, 45e6, "share inside lower deadband");
+        assertLe(percentShare, 55e6, "share inside upper deadband");
+
+        bs.stepSeedGauge();
+
+        assertGt(bs.getGaugePoints(returningWell), 0, "returning Well keeps positive points");
+        assertGt(
+            bs.getGaugePointsPerBdvForWell(returningWell),
+            0,
+            "returning Well has positive GP/BDV"
+        );
+        assertGt(
+            bs.tokenSettings(returningWell).stalkEarnedPerSeason,
+            1,
+            "returning Well earns above-minimum growth inside deadband"
+        );
+    }
+
+    /// @dev Whitelists `well` with the same Stalk settings as the existing Wells (the shared
+    /// helper uses a smaller Stalk issuance that breaks Seed Gauge averages).
+    function _whitelistLikeExistingWell(address well, address chainlinkOracle) private {
+        IMockFBeanstalk.AssetSettings memory template = bs.tokenSettings(
+            bs.getWhitelistedWellLpTokens()[0]
+        );
+        vm.prank(bs.owner());
+        bs.whitelistToken(
+            well,
+            template.selector,
+            uint40(template.stalkIssuedPerBdv),
+            template.stalkEarnedPerSeason,
+            template.encodeType,
+            template.gaugePoints,
+            template.optimalPercentDepositedBdv,
+            IMockFBeanstalk.Implementation(
+                chainlinkOracle,
+                bytes4(0x00),
+                bytes1(0x01),
+                abi.encode(uint256(123456))
+            ),
+            template.gaugePointImplementation,
+            template.liquidityWeightImplementation
+        );
+    }
+
     /**
      * When beanstalk has N LP token whitelisted, beanstalk adjusts the seeds between
      * N LP based on the % of gauge points.
@@ -647,6 +1053,71 @@ contract GaugeTest is TestHelper {
         // skip germination, as germinating bdv is not included.
         bs.siloSunrise(0);
         bs.siloSunrise(0);
+    }
+
+    /**
+     * @notice if every LP token with deposits has a 0% optimal target, the Seed
+     * Gauge is skipped instead of dividing by zero and reverting Sunrise.
+     */
+    function test_seedGauge_onlyZeroTargetLpFunded() public {
+        address[] memory wells = bs.getWhitelistedWellLpTokens();
+        assertGe(wells.length, 2, "needs two LP tokens");
+        address fundedWell = wells[0];
+
+        IMockFBeanstalk.Implementation memory gpImplementation = IMockFBeanstalk.Implementation(
+            address(0),
+            bs.gaugePointsNoChange.selector,
+            bytes1(0),
+            new bytes(0)
+        );
+        IMockFBeanstalk.Implementation memory lwImplementation = IMockFBeanstalk.Implementation(
+            address(0),
+            bs.maxWeight.selector,
+            bytes1(0),
+            new bytes(0)
+        );
+        // The funded Well has a 0% target; every other Well has the full target but no deposits.
+        for (uint i; i < wells.length; i++) {
+            vm.prank(BEANSTALK);
+            bs.updateGaugeForToken(
+                wells[i],
+                wells[i] == fundedWell ? 0 : 100e6,
+                gpImplementation,
+                lwImplementation
+            );
+        }
+
+        addLiquidityToWellAtCurrentPrice(fundedWell, 1000 ether);
+        depositForUser(users[1], fundedWell, 1e18);
+        depositForUser(users[1], BEAN, 1000e6);
+        // skip germination, as germinating bdv is not included.
+        bs.siloSunrise(0);
+        bs.siloSunrise(0);
+        for (uint i; i < wells.length; i++) {
+            assertEq(
+                bs.getTotalDepositedBdv(wells[i]) > 0,
+                wells[i] == fundedWell,
+                "only the 0% target Well should have deposits"
+            );
+        }
+
+        uint256 gaugePointsBefore = bs.getGaugePoints(fundedWell);
+        uint256 lpSeedsBefore = bs.tokenSettings(fundedWell).stalkEarnedPerSeason;
+        uint256 beanSeedsBefore = bs.tokenSettings(BEAN).stalkEarnedPerSeason;
+
+        bs.mockStepGauge();
+
+        assertEq(bs.getGaugePoints(fundedWell), gaugePointsBefore, "gauge points changed");
+        assertEq(
+            bs.tokenSettings(fundedWell).stalkEarnedPerSeason,
+            lpSeedsBefore,
+            "LP seeds changed"
+        );
+        assertEq(
+            bs.tokenSettings(BEAN).stalkEarnedPerSeason,
+            beanSeedsBefore,
+            "Bean seeds changed"
+        );
     }
 
     /**

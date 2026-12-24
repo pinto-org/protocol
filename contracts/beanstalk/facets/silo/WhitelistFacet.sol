@@ -4,6 +4,7 @@
 
 pragma solidity ^0.8.20;
 
+import {LibAutoConvertPools} from "contracts/libraries/Convert/LibAutoConvertPools.sol";
 import {WhitelistedTokens} from "./abstract/WhitelistedTokens.sol";
 import {LibDiamond} from "contracts/libraries/LibDiamond.sol";
 import {LibWhitelist} from "contracts/libraries/Silo/LibWhitelist.sol";
@@ -89,6 +90,38 @@ contract WhitelistFacet is Invariable, WhitelistedTokens, ReentrancyGuard {
             gaugePointImplementation,
             liquidityWeightImplementation
         );
+    }
+
+    /// @notice Atomically whitelist a prepared Well with explicitly chosen Auto Convert limits.
+    function whitelistTokenWithAutoConvertPolicy(
+        address token,
+        bytes4 selector,
+        uint48 stalkIssuedPerBdv,
+        uint40 stalkEarnedPerSeason,
+        bytes1 encodeType,
+        uint128 gaugePoints,
+        uint64 optimalPercentDepositedBdv,
+        Implementation memory oracleImplementation,
+        Implementation memory gaugePointImplementation,
+        Implementation memory liquidityWeightImplementation,
+        uint256 minLp,
+        uint256 maxLp
+    ) external payable nonReentrant {
+        LibDiamond.enforceIsOwnerOrContract();
+        LibAutoConvertPools.beginAdmission(token, minLp, maxLp);
+        LibWhitelist.whitelistToken(
+            token,
+            selector,
+            stalkIssuedPerBdv,
+            stalkEarnedPerSeason,
+            encodeType,
+            gaugePoints,
+            optimalPercentDepositedBdv,
+            oracleImplementation,
+            gaugePointImplementation,
+            liquidityWeightImplementation
+        );
+        LibAutoConvertPools.finishAdmission(token);
     }
 
     /**
