@@ -2,9 +2,8 @@
 pragma solidity >=0.6.0 <0.9.0;
 pragma abicoder v2;
 
-import {TestHelper, LibTransfer, IWell, IERC20, IMockFBeanstalk} from "test/foundry/utils/TestHelper.sol";
+import {TestHelper, IMockFBeanstalk} from "test/foundry/utils/TestHelper.sol";
 import {GaugeId} from "contracts/beanstalk/storage/System.sol";
-import {C} from "contracts/C.sol";
 import "forge-std/console.sol";
 
 contract CasesTest is TestHelper {
@@ -27,7 +26,6 @@ contract CasesTest is TestHelper {
     uint256 constant EX_ABOVE_PEG = 2;
     int256 constant MAX_DECREASE = -50e18;
     uint256 constant DEC = 0;
-    uint256 constant STDY = 1;
     uint256 constant INC = 2;
 
     // Beanstalk State parameters.
@@ -40,7 +38,6 @@ contract CasesTest is TestHelper {
     uint256 l2SR; // 0 = Extremely low, 1 = Reasonably Low, 2 = Reasonably High, 3 = Extremely High
     int256 deltaB;
 
-    uint256 internal constant SOW_TIME_STEADY_UPPER = 300; // this should match the setting in LibEvaluate.sol
     uint256 internal constant SOW_TIME_STEADY_LOWER = 300; // this should match the setting in LibEvaluate.sol
     uint256 internal constant SOW_TIME_DEMAND_INCR = 1200;
 
@@ -129,20 +126,14 @@ contract CasesTest is TestHelper {
             } else if (price == EX_ABOVE_PEG) {
                 assertLe(tempChange, 0, "Temp dec @ high price");
             }
-            // Bean2LP Ratio will increase if L2SR is high, or if L2SR is reasonably low and podRate is high.
-            // except during the case of excessively high price.
-            if (l2SR > RES_LOW || (l2SR == RES_LOW && podRate > RES_LOW)) {
-                assertGe(ratioChange, 0, "Ratio dec @ -DeltaB");
-            } else {
-                // ratio should decrease by 50%.
-                assertEq(bs.getBeanToMaxLpGpPerBdvRatio(), 0, "Ratio inc @ -DeltaB");
-                assertEq(bL, MAX_DECREASE);
-            }
+            // Below peg, favor Pinto Seeds at every liquidity and debt level.
+            assertGe(ratioChange, 0, "Ratio dec @ -DeltaB");
+            int80 expectedBL = l2SR == EX_HIGH && podRate >= RES_HIGH ? int80(2e18) : int80(1e18);
+            assertEq(bL, expectedBL, "Incorrect below-peg scalar increase");
         }
 
-        // at excessively low L2SR or reasonably low L2SR and low debt,
-        // BeanToMaxLpGpPerBdvRatio must decrease by 50%.
-        if (l2SR < RES_LOW || (l2SR == RES_LOW && podRate < RES_HIGH)) {
+        // Above peg, low-liquidity cases retain their 50-point scalar decrease.
+        if (price != BELOW_PEG && (l2SR < RES_LOW || (l2SR == RES_LOW && podRate < RES_HIGH))) {
             assertEq(bs.getBeanToMaxLpGpPerBdvRatio(), 0, "Ratio did not go to 0 @ low l2SR");
             assertEq(bL, MAX_DECREASE);
         }
@@ -195,9 +186,6 @@ contract CasesTest is TestHelper {
         // set temperature to 100%, for better testing.
         console.log("setting max temp to 100%");
         bs.setMaxTemp(100e6);
-
-        uint256 initialTemperature = bs.maxTemperature();
-        uint256 initialBeanToMaxLpGpPerBdvRatio = bs.getBeanToMaxLpGpPerBdvRatio();
 
         (podRate, price, changeInSoilDemand, l2SR) = extractNormalizedCaseComponents(caseId);
         console.log("podRate", podRate);
@@ -275,7 +263,6 @@ contract CasesTest is TestHelper {
         IMockFBeanstalk.Weather memory w = bs.weather();
         assertEq(uint256(w.lastSowTime), thisSowTime);
         assertEq(uint256(w.thisSowTime), type(uint32).max);
-        uint256 steadyDemand;
 
         // verify ∆temp is 3% (see whitepaper).
         assertEq(10e6 - uint256(w.temp), 3e6);
@@ -323,7 +310,6 @@ contract CasesTest is TestHelper {
         IMockFBeanstalk.Weather memory w = bs.weather();
         assertEq(uint256(w.lastSowTime), thisSowTime);
         assertEq(uint256(w.thisSowTime), type(uint32).max);
-        uint256 steadyDemand;
 
         // verify ∆temp is 1% (see whitepaper).
         assertEq(10e6 - uint256(w.temp), 1e6);
@@ -373,7 +359,6 @@ contract CasesTest is TestHelper {
         IMockFBeanstalk.Weather memory w = bs.weather();
         assertEq(uint256(w.lastSowTime), thisSowTime);
         assertEq(uint256(w.thisSowTime), type(uint32).max);
-        uint256 steadyDemand;
 
         // verify ∆temp is 0% (see whitepaper).
         assertEq(10e6 - uint256(w.temp), 0);
@@ -541,7 +526,6 @@ contract CasesTest is TestHelper {
         IMockFBeanstalk.Weather memory w = bs.weather();
         assertEq(uint256(w.lastSowTime), thisSowTime);
         assertEq(uint256(w.thisSowTime), type(uint32).max);
-        uint256 steadyDemand;
 
         // verify ∆temp is 3% (see whitepaper).
         assertEq(10e6 - uint256(w.temp), 3e6, "delta temp is not 3%");
@@ -587,7 +571,6 @@ contract CasesTest is TestHelper {
         // and set it as last sow time for next season.
         IMockFBeanstalk.Weather memory w = bs.weather();
         assertEq(uint256(w.thisSowTime), type(uint32).max);
-        uint256 steadyDemand;
         // reasonably high pod rate, above peg price, soil demand decreasing
         // so temperature should stay the same, see https://docs.pinto.money/advanced/cases
         assertEq(10e6 - uint256(w.temp), 0, "delta temp is not 0%");

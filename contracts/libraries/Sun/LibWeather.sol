@@ -3,6 +3,10 @@
 pragma solidity ^0.8.20;
 
 import {SafeCast} from "@openzeppelin/contracts/utils/math/SafeCast.sol";
+import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
+import {C} from "contracts/C.sol";
+import {Decimal} from "contracts/libraries/Decimal.sol";
+import {GaugeId} from "contracts/beanstalk/storage/System.sol";
 import {AppStorage, LibAppStorage} from "contracts/libraries/LibAppStorage.sol";
 import {LibRedundantMath128} from "contracts/libraries/Math/LibRedundantMath128.sol";
 import {LibEvaluate} from "contracts/libraries/LibEvaluate.sol";
@@ -16,6 +20,7 @@ import {LibGaugeHelpers} from "contracts/libraries/Gauge/LibGaugeHelpers.sol";
  */
 library LibWeather {
     using LibRedundantMath128 for uint128;
+    using Decimal for Decimal.D256;
 
     uint128 internal constant MAX_BEAN_LP_GP_PER_BDV_RATIO = 100e18;
 
@@ -93,20 +98,14 @@ library LibWeather {
         uint256 t = s.sys.weather.temp;
         // update the previous season temperature in the cultivation factor gauge.
         LibGaugeHelpers.updatePrevSeasonTemp(t);
-        if (bT < 0) {
-            if (t <= uint256(int256(-bT))) {
-                // if temp is to be decreased and the change is greater than the current temp,
-                // - then the new temp will be 1e6.
-                // - and the change in temp bT will be the difference between the new temp and the old temp.
-                // if (change < 0 && t <= uint64(-change)),
-                bT = 1e6 - int32(int256(t));
-                s.sys.weather.temp = 1e6;
-            } else {
-                s.sys.weather.temp = uint64(t - uint256(int256(-bT)));
-            }
-        } else {
-            s.sys.weather.temp = uint64(t + uint256(int256(bT)));
+        // Apply the 1% (1e6) Temperature floor on every update, including zero-change seasons,
+        // so any legacy sub-floor Temperature clamps up to 1e6 and emits the actual delta.
+        int256 nextTemp = int256(t) + int256(bT);
+        if (nextTemp < 1e6) {
+            nextTemp = 1e6;
         }
+        bT = int32(nextTemp - int256(t));
+        s.sys.weather.temp = uint64(uint256(nextTemp));
 
         emit TemperatureChange(s.sys.season.current, caseId, bT, s.sys.activeField);
     }
@@ -145,5 +144,62 @@ library LibWeather {
         }
 
         emit BeanToMaxLpGpPerBdvRatioChange(s.sys.season.current, caseId, bL);
+    }
+
+    function scaleSoilAbovePeg(
+        uint256 soilAmount,
+        Decimal.D256 memory podRate
+    ) external view returns (uint256) {
+        AppStorage storage s = LibAppStorage.diamondStorage();
+        uint256 podRateScalar = LibGaugeHelpers.linearInterpolation(
+            podRate.value,
+            false, // when podRate increases, the scalar decreases
+            s.sys.evaluationParameters.podRateLowerBound,
+            s.sys.evaluationParameters.podRateUpperBound,
+            s.sys.evaluationParameters.soilCoefficientHigh,
+            s.sys.evaluationParameters.soilCoefficientLow
+        );
+        return Math.mulDiv(soilAmount, podRateScalar, C.PRECISION);
+    }
+
+    function scaleSoilBelowPeg(
+        uint256 soilAmount,
+        Decimal.D256 memory lpToSupplyRatio
+    ) external view returns (uint256) {
+        if (soilAmount == 0) return 0;
+        AppStorage storage s = LibAppStorage.diamondStorage();
+
+        Decimal.D256 memory scalar = Decimal.ratio(
+            s.sys.extEvaluationParameters.belowPegSoilL2SRScalar,
+            1e6
+        );
+
+        Decimal.D256 memory scaledL2SR = lpToSupplyRatio.mul(scalar);
+        if (scaledL2SR.greaterThanOrEqualTo(Decimal.ratio(99, 100))) {
+            scaledL2SR = Decimal.ratio(99, 100);
+        }
+
+        uint256 scaledAmount = Decimal
+            .one()
+            .sub(scaledL2SR)
+            .mul(Decimal.from(soilAmount))
+            .asUint256();
+
+        scaledAmount = Math.mulDiv(
+            scaledAmount,
+            3600,
+            s.sys.extEvaluationParameters.soilDistributionPeriod
+        );
+
+        uint256 cultivationFactor = abi.decode(
+            LibGaugeHelpers.getGaugeValue(GaugeId.CULTIVATION_FACTOR),
+            (uint256)
+        );
+
+        return
+            Math.max(
+                Math.mulDiv(scaledAmount, cultivationFactor, 100e6),
+                s.sys.extEvaluationParameters.minSoilIssuance
+            );
     }
 }

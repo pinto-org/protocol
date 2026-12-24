@@ -28,7 +28,10 @@ describe("Well Convert", function () {
     this.well = await ethers.getContractAt("IWell", BEAN_ETH_WELL);
     this.wstethWell = await ethers.getContractAt("IWell", BEAN_WSTETH_WELL);
     this.fakeWell = await deployMockWell();
-    this.wellToken = await ethers.getContractAt("IERC20", this.well.address);
+    this.wellToken = await ethers.getContractAt(
+      "@openzeppelin/contracts/token/ERC20/IERC20.sol:IERC20",
+      this.well.address
+    );
     bean = await ethers.getContractAt("MockToken", BEAN);
 
     await bean.mint(ownerAddress, to18("1000000000"));
@@ -173,7 +176,7 @@ describe("Well Convert", function () {
         await mockBeanstalk.siloSunrise("0");
         await mockBeanstalk.siloSunrise("0");
 
-        const [toStem, fromAmount, toAmount, fromBdv, toBdv] = await beanstalk
+        const [toStem] = await beanstalk
           .connect(owner)
           .callStatic.convert(convertData, ["0"], [to6("100000")]);
         await beanstalk.connect(owner).convert(convertData, ["0"], [to6("100000")]);
@@ -288,7 +291,7 @@ describe("Well Convert", function () {
         await mockBeanstalk.siloSunrise("0");
         await mockBeanstalk.siloSunrise("0");
 
-        const [toStem, fromAmount, toAmount, fromBdv, toBdv] = await beanstalk
+        const [toStem] = await beanstalk
           .connect(owner)
           .callStatic.convert(convertData, ["0"], [to18("2000")]);
         await beanstalk.connect(owner).convert(convertData, ["0"], [to18("2000")]);

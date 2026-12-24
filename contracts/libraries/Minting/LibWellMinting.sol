@@ -70,21 +70,27 @@ library LibWellMinting {
 
     //////////////////// CHECK ////////////////////
 
-    /**
-     * @dev Returns the time weighted average delta B in a given Well
-     * since the last Sunrise and snapshots the current cumulative reserves.
-     * @return deltaB The time weighted average delta B balance since the last `capture` call.
-     */
-    function capture(address well) external returns (int256 deltaB) {
-        bytes memory lastSnapshot = LibAppStorage.diamondStorage().sys.wellOracleSnapshots[well];
-        // If the length of the stored Snapshot for a given Well is 0,
-        // then the Oracle is not initialized.
-        if (lastSnapshot.length > 0) {
-            deltaB = updateOracle(well, lastSnapshot);
-        } else {
+    /// @notice Captures the time weighted average delta B since the last Sunrise, snapshots
+    /// the current cumulative reserves and reports whether the observation is valid.
+    /// @dev Recovery completion must distinguish a real zero from a failed oracle/curve.
+    /// Initial snapshots and failed observations cannot confirm a peg crossing.
+    function captureWithValidity(address well) external returns (int256 deltaB, bool valid) {
+        AppStorage storage s = LibAppStorage.diamondStorage();
+        bytes memory lastSnapshot = s.sys.wellOracleSnapshots[well];
+        if (lastSnapshot.length == 0) {
             initializeOracle(well);
+            return (0, false);
         }
-
+        uint256[] memory reserves;
+        uint256[] memory ratios;
+        (deltaB, s.sys.wellOracleSnapshots[well], reserves, ratios, valid) = _twaDeltaBWithValidity(
+            well,
+            lastSnapshot
+        );
+        LibWell.setTwaReservesForWell(well, reserves);
+        LibWell.setUsdTokenPriceForWell(well, ratios);
+        emit WellOracle(s.sys.season.current, well, deltaB, s.sys.wellOracleSnapshots[well]);
+        valid = valid && s.sys.wellOracleSnapshots[well].length != 0;
         deltaB = LibMinting.checkForMaxDeltaB(C.WELL_ABSOLUTE_MAX, C.WELL_RATIO_MAX, deltaB);
     }
 
@@ -145,6 +151,22 @@ library LibWellMinting {
         bytes memory snapshot,
         uint256 lookback
     ) internal view returns (int256, bytes memory, uint256[] memory, uint256[] memory) {
+        (
+            int256 deltaB,
+            bytes memory next,
+            uint256[] memory observed,
+            uint256[] memory ratios,
+
+        ) = _getDeltaBInfoWithValidity(well, reserves, snapshot, lookback);
+        return (deltaB, next, observed, ratios);
+    }
+
+    function _getDeltaBInfoWithValidity(
+        address well,
+        uint256[] memory reserves,
+        bytes memory snapshot,
+        uint256 lookback
+    ) private view returns (int256, bytes memory, uint256[] memory, uint256[] memory, bool) {
         // get well tokens
         IERC20[] memory tokens = IWell(well).tokens();
         (uint256[] memory ratios, uint256 beanIndex, bool success) = LibWell.getRatiosAndBeanIndex(
@@ -154,17 +176,33 @@ library LibWellMinting {
 
         // If the Bean reserve is less than the minimum, the minting oracle should be considered off.
         if (reserves[beanIndex] < C.WELL_MINIMUM_BEAN_BALANCE) {
-            return (0, snapshot, new uint256[](0), ratios);
+            return (0, snapshot, new uint256[](0), ratios, false);
         }
 
         // If the USD Oracle oracle call fails, the minting oracle should be considered off.
         if (!success) {
-            return (0, snapshot, reserves, new uint256[](0));
+            return (0, snapshot, reserves, new uint256[](0), false);
         }
 
-        int256 deltaB = calculateDeltaBAtBeanIndex(well, reserves, ratios, beanIndex);
-
-        return (deltaB, snapshot, reserves, ratios);
+        Call memory wellFunction = IWell(well).wellFunction();
+        try
+            IBeanstalkWellFunction(wellFunction.target).calcReserveAtRatioSwap(
+                reserves,
+                beanIndex,
+                ratios,
+                wellFunction.data
+            )
+        returns (uint256 reserveAtRatioSwap) {
+            return (
+                int256(reserveAtRatioSwap).sub(int256(reserves[beanIndex])),
+                snapshot,
+                reserves,
+                ratios,
+                true
+            );
+        } catch {
+            return (0, snapshot, reserves, ratios, false);
+        }
     }
 
     /**
@@ -200,6 +238,20 @@ library LibWellMinting {
         address well,
         bytes memory lastSnapshot
     ) internal view returns (int256, bytes memory, uint256[] memory, uint256[] memory) {
+        (
+            int256 deltaB,
+            bytes memory next,
+            uint256[] memory reserves,
+            uint256[] memory ratios,
+
+        ) = _twaDeltaBWithValidity(well, lastSnapshot);
+        return (deltaB, next, reserves, ratios);
+    }
+
+    function _twaDeltaBWithValidity(
+        address well,
+        bytes memory lastSnapshot
+    ) private view returns (int256, bytes memory, uint256[] memory, uint256[] memory, bool) {
         AppStorage storage s = LibAppStorage.diamondStorage();
         // Try to call `readTwaReserves` and handle failure gracefully, so Sunrise does not revert.
         // On failure, reset the Oracle by returning an empty snapshot and a delta B of 0.
@@ -214,7 +266,7 @@ library LibWellMinting {
         returns (uint256[] memory twaReserves, bytes memory snapshot) {
             // well, reserves, snapshot  lookback
             return (
-                getDeltaBInfoFromWell(
+                _getDeltaBInfoWithValidity(
                     well,
                     twaReserves,
                     snapshot,
@@ -223,7 +275,7 @@ library LibWellMinting {
             );
         } catch {
             // if the pump fails, return all 0s to avoid the sunrise reverting.
-            return (0, new bytes(0), new uint256[](0), new uint256[](0));
+            return (0, new bytes(0), new uint256[](0), new uint256[](0), false);
         }
     }
 

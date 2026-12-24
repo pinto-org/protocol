@@ -21,6 +21,7 @@ function generateDiamondABI(outputFileName, includeMocks = false) {
     if (module === "silo") {
       // Manually add in libraries that emit events
       files.push("contracts/libraries/LibIncentive.sol");
+      files.push("contracts/libraries/Silo/LibSilo.sol");
       files.push("contracts/libraries/Silo/LibGerminate.sol");
       files.push("contracts/libraries/Minting/LibWellMinting.sol");
       files.push("contracts/libraries/Silo/LibWhitelistedTokens.sol");
@@ -33,6 +34,20 @@ function generateDiamondABI(outputFileName, includeMocks = false) {
       files.push("contracts/libraries/Silo/LibFlood.sol");
       files.push("contracts/libraries/Sun/LibWeather.sol");
       files.push("contracts/libraries/Convert/LibConvert.sol");
+      files.push("contracts/libraries/Silo/LibOrderedDeposits.sol");
+      files.push("contracts/interfaces/IAutoConvertEvents.sol");
+      files.push("contracts/libraries/Convert/LibAutoConvert.sol");
+      files.push("contracts/libraries/Convert/LibAutoConvertSchedule.sol");
+      files.push("contracts/libraries/Convert/LibAutoConvertPools.sol");
+      files.push("contracts/libraries/Convert/LibAutoConvertSunrise.sol");
+      files.push("contracts/libraries/Convert/LibAutoConvertFlowActivation.sol");
+      files.push("contracts/libraries/Convert/LibAutoConvertFlowOracle.sol");
+      files.push("contracts/libraries/Convert/LibAutoConvertFlowWindow.sol");
+      files.push("contracts/libraries/Convert/LibAutoConvertFlowPause.sol");
+      files.push("contracts/libraries/Convert/LibAutoConvertEconomicPolicy.sol");
+      files.push("contracts/libraries/Convert/LibAutoConvertExecution.sol");
+      files.push("contracts/libraries/Convert/LibAutoConvertWellSafety.sol");
+      files.push("contracts/libraries/Convert/LibAutoConvertStable2Policy.sol");
       files.push("contracts/libraries/Gauge/LibGaugeHelpers.sol");
     }
 
@@ -47,7 +62,12 @@ function generateDiamondABI(outputFileName, includeMocks = false) {
       json.abi.forEach((item) => console.log(``.padEnd(10), item.type, item.name));
       console.log("");
 
-      abi.push(...json.abi);
+      // Libraries contribute decoded logs/errors, not callable Diamond selectors.
+      // In particular, LibOrderedDeposits.entry/page/status are library methods;
+      // users call the getOrderedDeposit* facet wrappers instead.
+      abi.push(...json.abi.filter((item) =>
+        !file.startsWith("contracts/libraries/") || item.type === "event" || item.type === "error"
+      ));
     });
   });
 

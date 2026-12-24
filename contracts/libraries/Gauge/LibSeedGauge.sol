@@ -9,6 +9,7 @@ import {AppStorage} from "contracts/beanstalk/storage/AppStorage.sol";
 import {AssetSettings} from "contracts/beanstalk/storage/System.sol";
 import {LibRedundantMath256} from "contracts/libraries/Math/LibRedundantMath256.sol";
 import {SafeCast} from "@openzeppelin/contracts/utils/math/SafeCast.sol";
+import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
 import {LibWhitelistedTokens} from "contracts/libraries/Silo/LibWhitelistedTokens.sol";
 import {LibWhitelist} from "contracts/libraries/Silo/LibWhitelist.sol";
 import {LibRedundantMath32} from "contracts/libraries/Math/LibRedundantMath32.sol";
@@ -28,8 +29,16 @@ library LibSeedGauge {
     uint256 internal constant GROWN_STALK_PER_GP_PRECISION = 1e6;
     uint256 internal constant OPTIMAL_DEPOSITED_BDV_PERCENT = 100e6;
 
+    // A Well with a smaller share of the Deposited LP BDV is treated as empty (1e6 = 1%). The LP token
+    // with the most gauge points per BDV sets the Seeds of all others, so without a minimum a tiny
+    // Deposit in a new or emptied Well would take the Seeds of every other LP token.
+    uint256 internal constant MIN_DEPOSITED_BDV_PERCENT = 1e6;
+
     // The maximum value of beanToMaxLpGpPerBdvRatio.
     uint256 internal constant ONE_HUNDRED_PERCENT = 100e18;
+
+    // Upper bound on raw gauge point callback weights so summing across whitelisted Wells cannot overflow.
+    uint256 internal constant MAX_RAW_GAUGE_POINTS = type(uint128).max;
 
     // 24 * 30 * 6
     // uint256 internal constant TARGET_SEASONS_TO_CATCHUP = 4320; //state
@@ -141,25 +150,37 @@ library LibSeedGauge {
                 return (maxLpGpPerBdv, lpGpData, type(uint256).max);
             }
             depositedBdvs[i] = s.sys.silo.balances[whitelistedLpTokens[i]].depositedBdv;
-            if (depositedBdvs[i] > 0) {
-                AssetSettings storage ss = s.sys.silo.assetSettings[whitelistedLpTokens[i]];
-                totalLpBdv = totalLpBdv.add(depositedBdvs[i]);
-                totalOptimalDepositedBdvPercent = totalOptimalDepositedBdvPercent.add(
-                    ss.optimalPercentDepositedBdv
-                );
-            }
+            totalLpBdv = totalLpBdv.add(depositedBdvs[i]);
         }
 
         // If nothing has been deposited, skip gauge point update.
         if (totalLpBdv == 0) return (maxLpGpPerBdv, lpGpData, type(uint256).max);
 
-        // iterate over all the whitelisted LP tokens to calculate the updated gauge points.
+        // A balance below the minimum share of LP BDV is treated as empty: it keeps
+        // its stored points, and its target share does not count toward other Wells' targets.
+        uint256 activeLpBdv;
+        (activeLpBdv, totalOptimalDepositedBdvPercent) = calcActiveLpMetrics(
+            whitelistedLpTokens,
+            depositedBdvs,
+            totalLpBdv
+        );
+
+        // If every active LP token has a 0% optimal target, the targets cannot be normalized
+        // without dividing by zero in {calcGaugePoints} and upper cap sizing. Skip the gauge
+        // point update so the rest of Sunrise still runs.
+        if (totalOptimalDepositedBdvPercent == 0) {
+            return (maxLpGpPerBdv, lpGpData, type(uint256).max);
+        }
+
+        // iterate over all the whitelisted LP tokens to calculate the raw gauge points and upper caps.
+        uint256 maxTotalGaugePoints = s.sys.seedGauge.maxTotalGaugePoints;
         uint256[] memory gaugePoints = new uint256[](whitelistedLpTokens.length);
+        uint256[] memory upperCaps = new uint256[](whitelistedLpTokens.length);
         uint256 totalGaugePoints;
         for (uint256 i; i < whitelistedLpTokens.length; ++i) {
             AssetSettings storage ss = s.sys.silo.assetSettings[whitelistedLpTokens[i]];
             // 1e6 = 1%
-            uint256 percentDepositedBdv = depositedBdvs[i].mul(100e6).div(totalLpBdv);
+            uint256 percentDepositedBdv = depositedBdvs[i].mul(100e6).div(activeLpBdv);
             // If the token does not have any deposited BDV, the gauge points are not updated.
             if (percentDepositedBdv > 0) {
                 // Calculate the new gauge points of the token.
@@ -168,11 +189,9 @@ library LibSeedGauge {
                     percentDepositedBdv,
                     totalOptimalDepositedBdvPercent
                 );
-
-                // verify that the gauge points are not greater than the cap, and if so, set it to the cap.
-                gaugePoints[i] = capGaugePoints(
-                    gaugePoints[i],
-                    ss.optimalPercentDepositedBdv,
+                upperCaps[i] = Math.mulDiv(
+                    maxTotalGaugePoints,
+                    uint256(ss.optimalPercentDepositedBdv) * 2,
                     totalOptimalDepositedBdvPercent
                 );
 
@@ -184,33 +203,70 @@ library LibSeedGauge {
         // If totalGaugePoints is 0, skip the gauge system to avoid division by zero
         if (totalGaugePoints == 0) return (maxLpGpPerBdv, lpGpData, type(uint256).max);
 
+        // Iteratively water-fill active pools so normalized allocations respect every pool's upperCap.
+        if (!normalizeGaugePoints(gaugePoints, upperCaps, totalGaugePoints, maxTotalGaugePoints)) {
+            return (maxLpGpPerBdv, lpGpData, type(uint256).max);
+        }
+
         // iterate over all the whitelisted LP tokens to calculate the gauge points per BDV.
         for (uint256 i; i < whitelistedLpTokens.length; ++i) {
-            AssetSettings storage ss = s.sys.silo.assetSettings[whitelistedLpTokens[i]];
-            // normalize the gauge points based on the total gauge points
-            uint256 normalizedGaugePoints = gaugePoints[i]
-                .mul(s.sys.seedGauge.maxTotalGaugePoints)
-                .div(totalGaugePoints);
-            // and calculate the gaugePoints per BDV:
-            uint256 gpPerBdv;
-            if (depositedBdvs[i] > 0) {
-                gpPerBdv = normalizedGaugePoints.mul(BDV_PRECISION).div(depositedBdvs[i]);
-            }
+            address token = whitelistedLpTokens[i];
+            lpGpData[i].lpToken = token;
+            // Retain the stored points for the next Season with deposits. Empty pools
+            // still have zero points per BDV for this Season's growth calculation.
+            if (depositedBdvs[i] == 0) continue;
+
+            uint256 normalizedGaugePoints = gaugePoints[i];
+            uint256 gpPerBdv = normalizedGaugePoints.mul(BDV_PRECISION).div(depositedBdvs[i]);
 
             // Gauge points has 18 decimal precision (GP_PRECISION = 1%)
             // Deposited BDV has 6 decimal precision (1e6 = 1 unit of BDV)
             // gpPerBdv has 18 decimal precision.
             if (gpPerBdv > maxLpGpPerBdv) maxLpGpPerBdv = gpPerBdv;
-            lpGpData[i] = LpGaugePointData({lpToken: whitelistedLpTokens[i], gpPerBdv: gpPerBdv});
+            lpGpData[i].gpPerBdv = gpPerBdv;
 
             // update the gauge points for the token
-            ss.gaugePoints = normalizedGaugePoints.toUint128();
-            emit GaugePointChange(
-                s.sys.season.current,
-                whitelistedLpTokens[i],
-                normalizedGaugePoints
-            );
+            s.sys.silo.assetSettings[token].gaugePoints = normalizedGaugePoints.toUint128();
+            emit GaugePointChange(s.sys.season.current, token, normalizedGaugePoints);
         }
+    }
+
+    /**
+     * @notice Filters out empty LP Wells and those below the minimum share of `totalLpBdv`,
+     * returning the active LP BDV total and the sum of active Wells' optimal target percentages.
+     * @dev Zeroes out their entries in `depositedBdvs` in place so callers share the exact same
+     * active-Well set as Sunrise.
+     */
+    function calcActiveLpMetrics(
+        address[] memory whitelistedLpTokens,
+        uint256[] memory depositedBdvs,
+        uint256 totalLpBdv
+    ) internal view returns (uint256 activeLpBdv, uint256 totalOptimalDepositedBdvPercent) {
+        if (totalLpBdv == 0) return (0, 0);
+        AppStorage storage s = LibAppStorage.diamondStorage();
+        activeLpBdv = totalLpBdv;
+        for (uint256 i; i < whitelistedLpTokens.length; ++i) {
+            if (depositedBdvs[i] == 0) continue;
+            if (isBelowMinimumBdv(depositedBdvs[i], totalLpBdv)) {
+                activeLpBdv = activeLpBdv.sub(depositedBdvs[i]);
+                depositedBdvs[i] = 0;
+            } else {
+                totalOptimalDepositedBdvPercent = totalOptimalDepositedBdvPercent.add(
+                    s.sys.silo.assetSettings[whitelistedLpTokens[i]].optimalPercentDepositedBdv
+                );
+            }
+        }
+    }
+
+    /**
+     * @notice Returns whether a Well's share of `totalLpBdv` is too small for the gauge.
+     * @dev With up to 100 Wells, at least one is always large enough.
+     */
+    function isBelowMinimumBdv(
+        uint256 depositedBdv,
+        uint256 totalLpBdv
+    ) internal pure returns (bool) {
+        return depositedBdv.mul(100e6).div(totalLpBdv) < MIN_DEPOSITED_BDV_PERCENT;
     }
 
     /**
@@ -247,10 +303,11 @@ library LibSeedGauge {
             )
         );
 
-        if (!success) return ss.gaugePoints;
+        if (!success || data.length < 32) return ss.gaugePoints;
         assembly {
             newGaugePoints := mload(add(data, 0x20))
         }
+        if (newGaugePoints > MAX_RAW_GAUGE_POINTS) return ss.gaugePoints;
     }
 
     /**
@@ -438,25 +495,58 @@ library LibSeedGauge {
     }
 
     /**
-     * @notice Enforces a maximum and minimum gauge points a whitelisted LP asset can have.
-     * @param gaugePoints the gauge points to cap.
-     * @dev the cap is calculated as 2 * optimal percent deposited BDV * total gauge points.
-     * the minimum is 10% of the cap.
-     * @dev capping is done as a function of the optimal percent deposited BDV,
-     * given that the seeds issued to a whitelisted LP is a function of the gauge point per bdv.
+     * @notice Iteratively caps and normalizes pool gauge points (water-filling) so that
+     * normalized allocations respect each pool's `upperCap` while summing to `maxTotalGaugePoints`.
+     * @dev Mutates `gaugePoints` in place with the final normalized values.
+     * There is no minimum other than 0 (whitepaper, LP Seed Gauge Point Functions:
+     * `min(L_max, max(0, ...))`); the former 10% lower cap was removed.
+     * In the degenerate case where every positive-weight pool is pinned, pinned pools are
+     * proportionally normalized to `maxTotalGaugePoints` so total LP GP stays consistent with
+     * {updateGrownStalkEarnedPerSeason}. Returns false if `pinnedCapSum == 0`.
      */
-    function capGaugePoints(
-        uint256 gaugePoints,
-        uint256 optimalPercentDepositedBdv,
-        uint256 totalOptimalDepositedBdvPercent
-    ) internal view returns (uint256) {
-        AppStorage storage s = LibAppStorage.diamondStorage();
-        uint256 upperCap = (s.sys.seedGauge.maxTotalGaugePoints * optimalPercentDepositedBdv * 2) /
-            totalOptimalDepositedBdvPercent;
-        if (gaugePoints > upperCap) {
-            return upperCap;
+    function normalizeGaugePoints(
+        uint256[] memory gaugePoints,
+        uint256[] memory upperCaps,
+        uint256 totalGaugePoints,
+        uint256 maxTotalGaugePoints
+    ) internal pure returns (bool) {
+        uint256 n = gaugePoints.length;
+        bool[] memory pinned = new bool[](n);
+        uint256 remainingBudget = maxTotalGaugePoints;
+        uint256 uncappedSum = totalGaugePoints;
+
+        while (uncappedSum > 0) {
+            bool newlyPinned;
+            uint256 nextRemainingBudget = remainingBudget;
+            uint256 nextUncappedSum = uncappedSum;
+            for (uint256 i; i < n; ++i) {
+                if (pinned[i] || gaugePoints[i] == 0) continue;
+                if (Math.mulDiv(gaugePoints[i], remainingBudget, uncappedSum) > upperCaps[i]) {
+                    pinned[i] = true;
+                    nextRemainingBudget -= upperCaps[i];
+                    nextUncappedSum -= gaugePoints[i];
+                    newlyPinned = true;
+                }
+            }
+            remainingBudget = nextRemainingBudget;
+            uncappedSum = nextUncappedSum;
+            if (!newlyPinned) break;
         }
 
-        return gaugePoints;
+        uint256 pinnedCapSum = maxTotalGaugePoints - remainingBudget;
+        if (uncappedSum == 0 && pinnedCapSum == 0) return false;
+
+        for (uint256 i; i < n; ++i) {
+            if (uncappedSum > 0) {
+                gaugePoints[i] = pinned[i]
+                    ? upperCaps[i]
+                    : Math.mulDiv(gaugePoints[i], remainingBudget, uncappedSum);
+            } else if (pinned[i]) {
+                gaugePoints[i] = Math.mulDiv(upperCaps[i], maxTotalGaugePoints, pinnedCapSum);
+            } else {
+                gaugePoints[i] = 0;
+            }
+        }
+        return true;
     }
 }

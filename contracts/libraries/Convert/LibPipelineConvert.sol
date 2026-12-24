@@ -3,38 +3,61 @@
 pragma solidity ^0.8.20;
 
 import {C} from "contracts/C.sol";
-import {LibConvert} from "./LibConvert.sol";
+import {LibTractorPipe} from "contracts/libraries/LibTractorPipe.sol";
+import {LibConvertPenalty} from "./LibConvertPenalty.sol";
 import {AdvancedPipeCall} from "contracts/interfaces/IPipeline.sol";
 import {LibWell} from "../Well/LibWell.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
+import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
 import {LibWhitelistedTokens} from "contracts/libraries/Silo/LibWhitelistedTokens.sol";
-import {LibDeltaB} from "contracts/libraries/Oracle/LibDeltaB.sol";
 import {IPipeline, PipeCall} from "contracts/interfaces/IPipeline.sol";
 import {LibConvertData} from "contracts/libraries/Convert/LibConvertData.sol";
 import {LibTokenSilo} from "contracts/libraries/Silo/LibTokenSilo.sol";
-import {LibAppStorage, AppStorage} from "contracts/libraries/LibAppStorage.sol";
+import {LibAppStorage} from "contracts/libraries/LibAppStorage.sol";
 
 /**
  * @title LibPipelineConvert
  */
 library LibPipelineConvert {
     using LibConvertData for bytes;
+
     /**
-     * @notice contains data for a convert that uses Pipeline.
+     * @param penalty What the stalk penalty depends on. Empty if none applies. See {getConvertState}.
+     * @param missing The share of the converted Deposits that counts as withdrawn, out of 1e18. See
+     * {LibConvertPenalty.missingOutput}.
+     * @param keptBdv The recorded BDV of the converted Deposits, without the missing share.
      */
-    struct PipelineConvertData {
+    struct ConvertState {
         uint256 grownStalk;
-        LibConvert.DeltaBStorage deltaB;
-        uint256 inputAmount;
-        uint256 overallConvertCapacity;
-        uint256 stalkPenaltyBdv;
-        address user;
-        uint256 newBdv;
-        uint256[] initialLpSupply;
         uint256 initialGrownStalk;
-        int256 beforeSpotOverallDeltaB;
+        LibConvertPenalty.StalkPenaltyParams penalty;
+        uint256 missing;
+        uint256 keptBdv;
     }
 
+    /// @notice `amount` without the part of a convert that counts as withdrawn. See {ConvertState}.
+    function withoutMissing(uint256 amount, uint256 missing) internal pure returns (uint256) {
+        return missing == 0 ? amount : Math.mulDiv(amount, 1e18 - missing, 1e18);
+    }
+
+    /// @notice The output principal that may carry the withdrawn deposit's Grown Stalk.
+    function carriedOutput(
+        uint256 toAmount,
+        uint256 toBdv,
+        uint256 fromBdv
+    ) internal pure returns (uint256 carriedAmount, uint256 carriedBdv) {
+        if (toBdv <= fromBdv) return (toAmount, toBdv);
+
+        // The carried BDV is limited by both the input and the rounded token share.
+        carriedAmount = Math.mulDiv(toAmount, fromBdv, toBdv);
+        if (carriedAmount == 0) return (0, 0);
+        carriedBdv = Math.mulDiv(toBdv, carriedAmount, toAmount);
+        if (carriedBdv == 0) carriedAmount = 0;
+    }
+
+    /**
+     * @notice Runs the caller's calls and applies the stalk penalty to the Grown Stalk converted.
+     */
     function executePipelineConvert(
         address inputToken,
         address outputToken,
@@ -43,34 +66,26 @@ library LibPipelineConvert {
         uint256 initialGrownStalk,
         AdvancedPipeCall[] memory advancedPipeCalls
     ) external returns (uint256 toAmount, uint256 newGrownStalk, uint256 newBdv) {
-        PipelineConvertData memory pipeData = LibPipelineConvert.populatePipelineConvertData(
+        LibConvertPenalty.StalkPenaltyParams memory p = LibConvertPenalty.prepare(
             inputToken,
             outputToken
         );
 
-        // Store the capped overall deltaB, this limits the overall convert power for the block
-        pipeData.overallConvertCapacity = LibConvert.abs(pipeData.deltaB.cappedOverallDeltaB);
-
-        IERC20(inputToken).transfer(C.PIPELINE, fromAmount);
-        IPipeline(C.PIPELINE).advancedPipe(advancedPipeCalls);
-
-        // user MUST leave final assets in pipeline, allowing us to verify that the farm has been called successfully.
-        // this also let's us know how many assets to attempt to pull out of the final type
-        toAmount = transferTokensFromPipeline(outputToken);
+        toAmount = exchangeThroughPipeline(inputToken, outputToken, fromAmount, advancedPipeCalls);
 
         newBdv = LibTokenSilo.beanDenominatedValue(outputToken, toAmount);
+        // Fee/BDV rounding can leave nonzero LP output with zero accounting value.
+        // Reject atomically before the later proportional grown-Stalk division.
+        require(newBdv > 0, "Convert: BDV or amount is 0.");
 
-        // Calculate stalk penalty using start/finish deltaB of pools, and the capped deltaB is
-        // passed in to setup max convert power.
-        pipeData.stalkPenaltyBdv = prepareStalkPenaltyCalculation(
-            inputToken,
-            outputToken,
-            pipeData.deltaB,
-            pipeData.overallConvertCapacity,
-            newBdv,
-            pipeData.initialLpSupply,
-            pipeData.beforeSpotOverallDeltaB,
-            fromAmount
+        p.fromAmount = fromAmount;
+        p.toAmount = toAmount;
+        p.bdvConverted = newBdv;
+        uint256 stalkPenaltyBdv = LibConvertPenalty.applyStalkPenalty(
+            p,
+            true,
+            initialGrownStalk,
+            fromBdv
         );
 
         // scale initial grown stalk proportionally to the bdv lost (if any)
@@ -79,63 +94,25 @@ library LibPipelineConvert {
         }
 
         // Update grownStalk amount with penalty applied
-        newGrownStalk = (initialGrownStalk * (newBdv - pipeData.stalkPenaltyBdv)) / newBdv;
+        newGrownStalk = (initialGrownStalk * (newBdv - stalkPenaltyBdv)) / newBdv;
     }
 
-    /**
-     * @notice Calculates the stalk penalty for a convert. Updates convert capacity used.
-     * @dev Uses TWAP as a manipulation-resistant baseline and measures actual spot price changes
-     * to determine the convert's impact on deltaB.
-     */
-    function prepareStalkPenaltyCalculation(
+    function exchangeThroughPipeline(
         address inputToken,
         address outputToken,
-        LibConvert.DeltaBStorage memory dbs,
-        uint256 overallConvertCapacity,
-        uint256 toBdv,
-        uint256[] memory initialLpSupply,
-        int256 beforeSpotOverallDeltaB,
-        uint256 inputAmount
-    ) public returns (uint256) {
-        {
-            int256 afterSpotOverallDeltaB = LibDeltaB.scaledOverallCurrentDeltaB(initialLpSupply);
-            dbs.shadowOverallDeltaB =
-                dbs.cappedOverallDeltaB +
-                (afterSpotOverallDeltaB - beforeSpotOverallDeltaB);
-        }
+        uint256 fromAmount,
+        AdvancedPipeCall[] memory advancedPipeCalls
+    ) private returns (uint256 toAmount) {
+        bool tractor = LibTractorPipe.inTractor();
+        LibTractorPipe.Frame memory previous;
+        if (tractor) previous = LibTractorPipe.deny();
+        IERC20(inputToken).transfer(C.PIPELINE, fromAmount);
+        IPipeline(C.PIPELINE).advancedPipe(advancedPipeCalls);
 
-        // modify afterInputTokenSpotDeltaB and afterOutputTokenSpotDeltaB to scale using before/after LP amounts
-        if (LibWell.isWell(inputToken)) {
-            uint256 i = LibWhitelistedTokens.getIndexFromWhitelistedWellLpTokens(inputToken);
-            // input token supply was burned, check to avoid division by zero
-            uint256 currentInputTokenSupply = IERC20(inputToken).totalSupply();
-            dbs.afterInputTokenSpotDeltaB = currentInputTokenSupply == 0
-                ? int256(0)
-                : LibDeltaB.scaledDeltaB(
-                    initialLpSupply[i],
-                    currentInputTokenSupply,
-                    LibDeltaB.getCurrentDeltaB(inputToken)
-                );
-        }
-
-        if (LibWell.isWell(outputToken)) {
-            uint256 i = LibWhitelistedTokens.getIndexFromWhitelistedWellLpTokens(outputToken);
-            dbs.afterOutputTokenSpotDeltaB = LibDeltaB.scaledDeltaB(
-                initialLpSupply[i],
-                IERC20(outputToken).totalSupply(),
-                LibDeltaB.getCurrentDeltaB(outputToken)
-            );
-        }
-
-        return
-            LibConvert.applyStalkPenalty(
-                dbs,
-                toBdv,
-                overallConvertCapacity,
-                inputToken,
-                outputToken,
-                inputAmount
-            );
+        // user MUST leave final assets in pipeline, allowing us to verify that the farm has been called successfully.
+        // this also let's us know how many assets to attempt to pull out of the final type
+        toAmount = transferTokensFromPipeline(outputToken);
+        if (tractor) LibTractorPipe.restore(previous);
     }
 
     /**
@@ -152,85 +129,52 @@ library LibPipelineConvert {
         C.pipeline().pipe(p);
     }
 
-    function populatePipelineConvertData(
-        address fromToken,
-        address toToken
-    ) internal view returns (PipelineConvertData memory pipeData) {
-        // Use capped deltaB as baseline (resistant to flash loan manipulation).
-        pipeData.deltaB.cappedOverallDeltaB = LibDeltaB.overallCappedDeltaB();
-        // Store current spot deltaB to measure actual change after convert.
-        pipeData.beforeSpotOverallDeltaB = LibDeltaB.overallCurrentDeltaB();
-        pipeData.deltaB.beforeInputTokenSpotDeltaB = LibDeltaB.getCurrentDeltaB(fromToken);
-        pipeData.deltaB.beforeOutputTokenSpotDeltaB = LibDeltaB.getCurrentDeltaB(toToken);
-        pipeData.initialLpSupply = LibDeltaB.getLpSupply();
-    }
-
     /**
-     * @notice Determines the convert state and populates pipeline data if necessary
+     * @notice Reads what the stalk penalty of a convert between Beans and LP depends on. No other convert
+     * that the protocol runs itself moves deltaB.
+     * @dev The Well can be a retired (dewhitelisted) one if its LP is converted to Beans.
      */
     function getConvertState(
         bytes calldata convertData
-    ) public view returns (PipelineConvertData memory pipeData) {
-        AppStorage storage s = LibAppStorage.diamondStorage();
+    ) public view returns (ConvertState memory state) {
+        address bean = LibAppStorage.diamondStorage().sys.bean;
         LibConvertData.ConvertKind kind = convertData.convertKind();
-        address toToken;
-        address fromToken;
-        if (
-            kind == LibConvertData.ConvertKind.BEANS_TO_WELL_LP ||
-            kind == LibConvertData.ConvertKind.WELL_LP_TO_BEANS
-        ) {
-            if (kind == LibConvertData.ConvertKind.BEANS_TO_WELL_LP) {
-                (, , toToken) = convertData.convertWithAddress();
-                fromToken = s.sys.bean;
-                require(LibWell.isWell(toToken), "Convert: Invalid Well");
-            } else {
-                (, , fromToken) = convertData.convertWithAddress();
-                toToken = s.sys.bean;
-                require(
-                    LibWhitelistedTokens.wellIsOrWasSoppable(fromToken),
-                    "Convert: Invalid Well"
-                );
-            }
-
-            pipeData = populatePipelineConvertData(fromToken, toToken);
+        if (kind == LibConvertData.ConvertKind.BEANS_TO_WELL_LP) {
+            (, , address toToken) = convertData.convertWithAddress();
+            require(LibWell.isWell(toToken), "Convert: Invalid Well");
+            state.penalty = LibConvertPenalty.prepare(bean, toToken);
+            state.missing = LibConvertPenalty.missingOutput(state.penalty);
+        } else if (kind == LibConvertData.ConvertKind.WELL_LP_TO_BEANS) {
+            (, , address fromToken) = convertData.convertWithAddress();
+            require(LibWhitelistedTokens.wellIsOrWasSoppable(fromToken), "Convert: Invalid Well");
+            state.penalty = LibConvertPenalty.prepare(fromToken, bean);
+            state.missing = LibConvertPenalty.missingOutput(state.penalty);
         }
     }
 
     /**
-     * @notice reverts if the convert would be penalized.
-     * @dev used in {ConvertFacet.convert}
+     * @notice Applies the stalk penalty to a convert that the protocol ran itself.
+     * @dev used in {ConvertBase._convert}
      */
-    function checkForValidConvertAndUpdateConvertCapacity(
-        PipelineConvertData memory pipeData,
-        bytes calldata convertData,
-        address fromToken,
-        address toToken,
+    function applyStalkPenalty(
+        ConvertState memory state,
         uint256 toBdv,
         uint256 fromAmount
     ) public returns (uint256 grownStalk) {
-        LibConvertData.ConvertKind kind = convertData.convertKind();
-        if (
-            kind == LibConvertData.ConvertKind.BEANS_TO_WELL_LP ||
-            kind == LibConvertData.ConvertKind.WELL_LP_TO_BEANS
-        ) {
-            pipeData.overallConvertCapacity = LibConvert.abs(LibDeltaB.overallCappedDeltaB());
+        LibConvertPenalty.StalkPenaltyParams memory p = state.penalty;
+        if (p.inputToken == address(0)) return state.grownStalk;
+        // Dust that is worth nothing, or whose output is worth more than it all the same.
+        require(toBdv > 0, "Convert: BDV or amount is 0.");
 
-            pipeData.stalkPenaltyBdv = prepareStalkPenaltyCalculation(
-                fromToken,
-                toToken,
-                pipeData.deltaB,
-                pipeData.overallConvertCapacity,
-                toBdv,
-                pipeData.initialLpSupply,
-                pipeData.beforeSpotOverallDeltaB,
-                fromAmount
-            );
-
-            // apply penalty to grown stalk as a % of bdv converted. See {LibConvert.executePipelineConvert}
-            grownStalk = (pipeData.grownStalk * (toBdv - pipeData.stalkPenaltyBdv)) / toBdv;
-        } else {
-            // apply no penalty to non BEANS_TO_WELL_LP or WELL_LP_TO_BEANS conversions.
-            grownStalk = pipeData.grownStalk;
-        }
+        p.fromAmount = fromAmount;
+        p.bdvConverted = toBdv;
+        // apply penalty to grown stalk as a % of bdv converted. See {executePipelineConvert}
+        uint256 penalizedBdv = LibConvertPenalty.applyStalkPenalty(
+            p,
+            false,
+            state.grownStalk,
+            toBdv
+        );
+        return (state.grownStalk * (toBdv - penalizedBdv)) / toBdv;
     }
 }

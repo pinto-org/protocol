@@ -25,35 +25,29 @@ library LibDeltaB {
     uint256 internal constant ZERO_LOOKBACK = 0;
 
     /**
-     * @param token The token to get the deltaB of.
-     * @return The deltaB of the token, for Bean it returns 0.
-     */
-    function getCurrentDeltaB(address token) internal view returns (int256) {
-        AppStorage storage s = LibAppStorage.diamondStorage();
-        if (token == s.sys.bean) {
-            return 0;
-        }
-
-        int256 deltaB = LibDeltaB.currentDeltaB(token);
-        return deltaB;
-    }
-
-    /**
      * @dev Calculates the current deltaB for a given Well address.
      * @param well The address of the Well.
      * @return The current deltaB uses the current reserves in the well.
      */
     function currentDeltaB(address well) internal view returns (int256) {
+        (int256 deltaB, bool priceAvailable) = currentDeltaBWithPriceValidity(well);
+        require(priceAvailable, "Well: USD Oracle call failed");
+        return deltaB;
+    }
+
+    /// @dev An unavailable paired price invalidates the valuation. Other existing zero outcomes
+    /// (such as reserves below the minimum) still have their ordinary meaning.
+    function currentDeltaBWithPriceValidity(
+        address well
+    ) internal view returns (int256 deltaB, bool priceAvailable) {
         try IWell(well).getReserves() returns (uint256[] memory reserves) {
             uint256 beanIndex = LibWell.getBeanIndex(IWell(well).tokens());
-            // if less than minimum bean balance, return 0, otherwise
-            // calculateDeltaBFromReserves will revert
             if (reserves[beanIndex] < C.WELL_MINIMUM_BEAN_BALANCE) {
-                return 0;
+                return (0, true);
             }
-            return calculateDeltaBFromReserves(well, reserves, ZERO_LOOKBACK);
+            return _calculateDeltaBFromReserves(well, reserves, ZERO_LOOKBACK);
         } catch {
-            return 0;
+            return (0, true);
         }
     }
 
@@ -115,22 +109,32 @@ library LibDeltaB {
     function cappedReservesDeltaB(
         address well
     ) internal view returns (int256 deltaB, uint256[] memory reserves) {
+        bool priceAvailable;
+        (deltaB, reserves, priceAvailable) = cappedReservesDeltaBWithPriceValidity(well);
+        require(priceAvailable, "Well: USD Oracle call failed");
+    }
+
+    /// @dev An unavailable paired price invalidates the valuation. Other existing zero outcomes
+    /// (such as reserves below the minimum or unavailable capped reserves) still have their ordinary meaning.
+    function cappedReservesDeltaBWithPriceValidity(
+        address well
+    ) internal view returns (int256 deltaB, uint256[] memory reserves, bool priceAvailable) {
         AppStorage storage s = LibAppStorage.diamondStorage();
         if (well == s.sys.bean) {
-            return (0, new uint256[](0));
+            return (0, new uint256[](0), true);
         }
 
         reserves = cappedReserves(well);
         if (reserves.length == 0) {
-            return (0, reserves);
+            return (0, reserves, true);
         }
         // if less than minimum bean balance, return 0, otherwise
-        // calculateDeltaBFromReserves will revert
+        // _calculateDeltaBFromReserves will revert
         if (reserves[LibWell.getBeanIndexFromWell(well)] < C.WELL_MINIMUM_BEAN_BALANCE) {
-            return (0, reserves);
+            return (0, reserves, true);
         }
         // calculate deltaB.
-        deltaB = calculateDeltaBFromReserves(well, reserves, ZERO_LOOKBACK);
+        (deltaB, priceAvailable) = _calculateDeltaBFromReserves(well, reserves, ZERO_LOOKBACK);
     }
 
     // Calculates overall deltaB, used by convert for stalk penalty purposes
@@ -142,43 +146,6 @@ library LibDeltaB {
         }
     }
 
-    /**
-     * @notice returns the LP supply for each whitelisted well
-     */
-    function getLpSupply() internal view returns (uint256[] memory lpSupply) {
-        address[] memory tokens = LibWhitelistedTokens.getWhitelistedWellLpTokens();
-        lpSupply = new uint256[](tokens.length);
-        for (uint256 i = 0; i < tokens.length; i++) {
-            lpSupply[i] = IERC20(tokens[i]).totalSupply();
-        }
-    }
-
-    /**
-     * @notice returns the overall instantaneous deltaB for all whitelisted well tokens,
-     * scaled by the change in LP supply.
-     * @dev used in pipelineConvert.
-     */
-    function scaledOverallCurrentDeltaB(
-        uint256[] memory lpSupply
-    ) internal view returns (int256 deltaB) {
-        AppStorage storage s = LibAppStorage.diamondStorage();
-        address[] memory tokens = LibWhitelistedTokens.getWhitelistedWellLpTokens();
-        for (uint256 i = 0; i < tokens.length; i++) {
-            if (tokens[i] == s.sys.bean) continue;
-            int256 wellDeltaB = scaledCurrentDeltaB(tokens[i], lpSupply[i]);
-            deltaB = deltaB.add(wellDeltaB);
-        }
-    }
-
-    function scaledCurrentDeltaB(
-        address well,
-        uint256 lpSupply
-    ) internal view returns (int256 wellDeltaB) {
-        wellDeltaB = currentDeltaB(well);
-        if (wellDeltaB == 0) return 0; // prevent divide by zero
-        wellDeltaB = scaledDeltaB(lpSupply, IERC20(well).totalSupply(), wellDeltaB);
-    }
-
     /*
      * @notice returns the scaled deltaB, based on LP supply before and after convert
      */
@@ -187,7 +154,7 @@ library LibDeltaB {
         uint256 afterLpTokenSupply,
         int256 deltaB
     ) internal pure returns (int256) {
-        return deltaB.mul(int256(beforeLpTokenSupply)).div(int(afterLpTokenSupply));
+        return deltaB.mul(int256(beforeLpTokenSupply)).div(int256(afterLpTokenSupply));
     }
 
     /**
@@ -201,6 +168,20 @@ library LibDeltaB {
         uint256[] memory reserves,
         uint256 lookback
     ) internal view returns (int256) {
+        (int256 deltaB, bool priceAvailable) = _calculateDeltaBFromReserves(
+            well,
+            reserves,
+            lookback
+        );
+        require(priceAvailable, "Well: USD Oracle call failed");
+        return deltaB;
+    }
+
+    function _calculateDeltaBFromReserves(
+        address well,
+        uint256[] memory reserves,
+        uint256 lookback
+    ) private view returns (int256 deltaB, bool priceAvailable) {
         IERC20[] memory tokens = IWell(well).tokens();
         Call memory wellFunction = IWell(well).wellFunction();
 
@@ -216,7 +197,7 @@ library LibDeltaB {
 
         // If the USD Oracle call fails, a deltaB cannot be determined.
         if (!success) {
-            revert("Well: USD Oracle call failed");
+            return (0, false);
         }
 
         try
@@ -227,130 +208,9 @@ library LibDeltaB {
                 wellFunction.data
             )
         returns (uint256 reserve) {
-            return int256(reserve).sub(int256(reserves[beanIndex]));
+            return (int256(reserve).sub(int256(reserves[beanIndex])), true);
         } catch {
-            return 0;
+            return (0, true);
         }
-    }
-
-    /**
-     * @notice Calculates the maximum deltaB impact for a given input amount.
-     * @dev Uses capped reserves (TWAP-based) to simulate the conversion.
-     * Returns |deltaB_before - deltaB_after| for the affected well.
-     * @param inputToken The token being converted from (Bean or LP token)
-     * @param fromAmount The amount of input token being converted
-     * @param targetWell The Well involved in the conversion
-     * @param reserves Capped reserves for targetWell.
-     * @return maxDeltaBImpact Maximum possible deltaB change from this conversion
-     */
-    function calculateMaxDeltaBImpact(
-        address inputToken,
-        uint256 fromAmount,
-        address targetWell,
-        uint256[] memory reserves
-    ) internal view returns (uint256 maxDeltaBImpact) {
-        // L2L/AL2L converts pass targetWell as address(0) to skip penalty calculation.
-        if (targetWell == address(0)) return 0;
-        AppStorage storage s = LibAppStorage.diamondStorage();
-
-        require(reserves.length > 0, "Convert: Failed to read capped reserves");
-
-        address bean = s.sys.bean;
-        address well = inputToken == bean ? targetWell : inputToken;
-        (int256 beforeDeltaB, uint256 beanIndex) = calculateDeltaBFromReservesLiquidity(
-            well,
-            reserves,
-            ZERO_LOOKBACK
-        );
-
-        if (inputToken == bean) {
-            // Bean input: calculate the deltaB impact of adding single bean-sided liquidity to targetWell
-            reserves[beanIndex] += fromAmount;
-        } else {
-            // LP input: calculate the deltaB impact of removing single bean-sided liquidity from inputToken well
-            reserves[beanIndex] = calcSingleSidedRemovalDeltaB(
-                well,
-                reserves,
-                fromAmount,
-                beanIndex
-            );
-        }
-
-        (int256 afterDeltaB, ) = calculateDeltaBFromReservesLiquidity(
-            well,
-            reserves,
-            ZERO_LOOKBACK
-        );
-        int256 deltaBDiff = afterDeltaB - beforeDeltaB;
-        maxDeltaBImpact = deltaBDiff >= 0 ? uint256(deltaBDiff) : uint256(-deltaBDiff);
-    }
-
-    /**
-     * @notice Calculates deltaB for single-sided liquidity operations (converts).
-     * @dev Reverts if bean reserve < minimum or oracle fails.
-     * @param well The address of the Well
-     * @param reserves The reserves to calculate deltaB from
-     * @param lookback The lookback period for price ratios
-     * @return deltaB (target bean reserve - actual bean reserve)
-     */
-    function calculateDeltaBFromReservesLiquidity(
-        address well,
-        uint256[] memory reserves,
-        uint256 lookback
-    ) internal view returns (int256 deltaB, uint256 beanIndex) {
-        IERC20[] memory tokens = IWell(well).tokens();
-        Call memory wellFunction = IWell(well).wellFunction();
-
-        bool success;
-        uint256[] memory ratios;
-        (ratios, beanIndex, success) = LibWell.getRatiosAndBeanIndex(tokens, lookback);
-
-        require(
-            reserves[beanIndex] >= C.WELL_MINIMUM_BEAN_BALANCE,
-            "Well: Bean reserve is less than the minimum"
-        );
-
-        // If the USD Oracle call fails, a deltaB cannot be determined
-        if (!success) {
-            revert("Well: USD Oracle call failed");
-        }
-
-        uint256 reserve = IBeanstalkWellFunction(wellFunction.target).calcReserveAtRatioLiquidity(
-            reserves,
-            beanIndex,
-            ratios,
-            wellFunction.data
-        );
-
-        return (int256(reserve).sub(int256(reserves[beanIndex])), beanIndex);
-    }
-
-    /**
-     * @notice Calculates the amount of Beans in a Well after a single sided removal of liquidity from a well.
-     * @param well The address of the Well
-     * @param reserves The reserves to calculate the new Bean reserve from
-     * @param fromAmount The amount of liquidity to remove
-     * @return newBeanReserve The new Bean reserve
-     */
-    function calcSingleSidedRemovalDeltaB(
-        address well,
-        uint256[] memory reserves,
-        uint256 fromAmount,
-        uint256 beanIndex
-    ) internal view returns (uint256 newBeanReserve) {
-        Call memory wellFunction = IWell(well).wellFunction();
-        uint256 theoreticalLpSupply = IBeanstalkWellFunction(wellFunction.target).calcLpTokenSupply(
-            reserves,
-            wellFunction.data
-        );
-        require(theoreticalLpSupply > 0, "Convert: Theoretical LP supply is zero");
-        require(fromAmount < theoreticalLpSupply, "Convert: fromAmount exceeds LP supply");
-        uint256 newLpSupply = theoreticalLpSupply - fromAmount;
-        newBeanReserve = IBeanstalkWellFunction(wellFunction.target).calcReserve(
-            reserves,
-            beanIndex,
-            newLpSupply,
-            wellFunction.data
-        );
     }
 }

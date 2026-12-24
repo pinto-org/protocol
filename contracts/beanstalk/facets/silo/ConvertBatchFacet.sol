@@ -5,7 +5,6 @@
 pragma solidity ^0.8.20;
 
 import {ConvertBase} from "./abstract/ConvertBase.sol";
-import {LibConvert} from "contracts/libraries/Convert/LibConvert.sol";
 import {LibConvertData} from "contracts/libraries/Convert/LibConvertData.sol";
 
 /**
@@ -22,7 +21,8 @@ contract ConvertBatchFacet is ConvertBase {
      * @param convertData Encoded convert type and parameters
      * @param stems Array of stems for deposits to convert from
      * @param amounts Array of amounts to convert from each stem
-     * @param grownStalkSlippage Slippage tolerance for grown stalk (18 decimal precision)
+     * @param grownStalkSlippage Slippage tolerance for grown stalk (18 decimal precision). It also limits
+     * the share of the BDV that may be lost, see {ConvertFacet.convertWithStalkSlippage}
      */
     struct ConvertParams {
         bytes convertData;
@@ -52,6 +52,9 @@ contract ConvertBatchFacet is ConvertBase {
     /**
      * @notice Performs multiple convert operations in a single transaction.
      * @dev All-or-nothing: if any convert fails, entire batch reverts.
+     * The Pumps do not move within a batch. If a convert moves the price in its Well by more than about 2%,
+     * a later direct convert of the batch in the same Well and direction loses what is then missing from its
+     * output, or reverts if that is more than its tolerance. One convert of several stems does not.
      * @param converts Array of convert parameters for each operation
      * @return convertOutputs Array of results for each convert operation
      */
@@ -61,7 +64,7 @@ contract ConvertBatchFacet is ConvertBase {
         external
         payable
         fundsSafu
-        noSupplyChange
+        noSupplyIncrease // Permit Well fee burns, never new Pinto supply.
         nonReentrant
         returns (ConvertOutput[] memory convertOutputs)
     {

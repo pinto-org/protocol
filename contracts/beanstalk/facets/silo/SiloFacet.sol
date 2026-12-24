@@ -6,6 +6,7 @@ pragma solidity ^0.8.20;
 pragma abicoder v2;
 
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
+import {IERC1155Receiver} from "contracts/interfaces/IERC1155Receiver.sol";
 import {TokenSilo} from "./abstract/TokenSilo.sol";
 import {Invariable} from "contracts/beanstalk/Invariable.sol";
 import {LibRedundantMath256} from "contracts/libraries/Math/LibRedundantMath256.sol";
@@ -14,6 +15,7 @@ import {LibTransfer} from "contracts/libraries/Token/LibTransfer.sol";
 import {LibTractor} from "contracts/libraries/LibTractor.sol";
 import {LibBytes} from "contracts/libraries/LibBytes.sol";
 import {LibSilo} from "contracts/libraries/Silo/LibSilo.sol";
+import {DepositListData} from "contracts/beanstalk/storage/Account.sol";
 
 /**
  * @title SiloFacet
@@ -176,6 +178,7 @@ contract SiloFacet is Invariable, TokenSilo {
         nonReentrant
         returns (uint256[] memory bdvs)
     {
+        require(recipient != address(0), "Silo: transfer to the zero address");
         require(amounts.length > 0, "Silo: amounts array is empty");
         uint256 totalAmount;
         for (uint256 i = 0; i < amounts.length; ++i) {
@@ -209,7 +212,7 @@ contract SiloFacet is Invariable, TokenSilo {
         address recipient,
         uint256 depositId,
         uint256 amount,
-        bytes calldata
+        bytes calldata data
     ) external fundsSafu noNetFlow noSupplyChange nonReentrant {
         require(recipient != address(0), "ERC1155: transfer to the zero address");
         // allowance requirements are checked in transferDeposit
@@ -217,6 +220,14 @@ contract SiloFacet is Invariable, TokenSilo {
             depositId
         );
         _transferDeposit(sender, recipient, token, cumulativeGrownStalkPerBDV, amount);
+        _doSafeTransferAcceptanceCheck(
+            LibTractor._user(),
+            sender,
+            recipient,
+            depositId,
+            amount,
+            data
+        );
     }
 
     /**
@@ -235,12 +246,13 @@ contract SiloFacet is Invariable, TokenSilo {
         address recipient,
         uint256[] calldata depositIds,
         uint256[] calldata amounts,
-        bytes calldata
+        bytes calldata data
     ) external fundsSafu noNetFlow noSupplyChange nonReentrant {
         require(
             depositIds.length == amounts.length,
             "Silo: depositIDs and amounts arrays must be the same length"
         );
+        require(depositIds.length > 0, "Silo: amounts array is empty");
         require(recipient != address(0), "ERC1155: transfer to the zero address");
         // allowance requirements are checked in transferDeposit
         address token;
@@ -248,6 +260,68 @@ contract SiloFacet is Invariable, TokenSilo {
         for (uint i; i < depositIds.length; ++i) {
             (token, stem) = LibBytes.unpackAddressAndStem(depositIds[i]);
             _transferDeposit(sender, recipient, token, stem, amounts[i]);
+        }
+        _doSafeBatchTransferAcceptanceCheck(
+            LibTractor._user(),
+            sender,
+            recipient,
+            depositIds,
+            amounts,
+            data
+        );
+    }
+
+    function _doSafeTransferAcceptanceCheck(
+        address operator,
+        address from,
+        address to,
+        uint256 id,
+        uint256 amount,
+        bytes calldata data
+    ) private {
+        if (to.code.length > 0) {
+            try IERC1155Receiver(to).onERC1155Received(operator, from, id, amount, data) returns (
+                bytes4 response
+            ) {
+                if (response != IERC1155Receiver.onERC1155Received.selector) {
+                    revert("ERC1155: ERC1155Receiver rejected tokens");
+                }
+            } catch (bytes memory reason) {
+                if (reason.length == 0) {
+                    revert("ERC1155: transfer to non-ERC1155Receiver implementer");
+                } else {
+                    assembly ("memory-safe") {
+                        revert(add(32, reason), mload(reason))
+                    }
+                }
+            }
+        }
+    }
+
+    function _doSafeBatchTransferAcceptanceCheck(
+        address operator,
+        address from,
+        address to,
+        uint256[] calldata ids,
+        uint256[] calldata amounts,
+        bytes calldata data
+    ) private {
+        if (to.code.length > 0) {
+            try
+                IERC1155Receiver(to).onERC1155BatchReceived(operator, from, ids, amounts, data)
+            returns (bytes4 response) {
+                if (response != IERC1155Receiver.onERC1155BatchReceived.selector) {
+                    revert("ERC1155: ERC1155Receiver rejected tokens");
+                }
+            } catch (bytes memory reason) {
+                if (reason.length == 0) {
+                    revert("ERC1155: transfer to non-ERC1155Receiver implementer");
+                } else {
+                    assembly ("memory-safe") {
+                        revert(add(32, reason), mload(reason))
+                    }
+                }
+            }
         }
     }
 
@@ -270,8 +344,9 @@ contract SiloFacet is Invariable, TokenSilo {
         require(sortedDepositIds.length > 0, "Empty deposit ID list");
 
         // Get existing deposit IDs
-        uint256[] memory existingIds = s.accts[account].depositIdList[token].depositIds;
-        require(sortedDepositIds.length == existingIds.length, "Length mismatch");
+        DepositListData storage list = s.accts[account].depositIdList[token];
+        uint256 length = list.depositIds.length;
+        require(sortedDepositIds.length == length, "Length mismatch");
 
         // Verify all IDs exist in the current deposits list
         int96 lastStem = type(int96).min;
@@ -284,15 +359,13 @@ contract SiloFacet is Invariable, TokenSilo {
             require(stem > lastStem, "Deposit IDs not sorted");
             lastStem = stem;
 
-            // Verify ID exists in current list
-            bool idFound = false;
-            for (uint256 j = 0; j < existingIds.length; j++) {
-                if (sortedDepositIds[i] == existingIds[j]) {
-                    idFound = true;
-                    break;
-                }
-            }
-            require(idFound, "ID not found in current list");
+            // Verify ID exists in current list. Use its stored position: searching the list for each ID
+            // would let others make the sort too expensive by sending the account many small Deposits.
+            uint256 index = list.idIndex[sortedDepositIds[i]];
+            require(
+                index < length && list.depositIds[index] == sortedDepositIds[i],
+                "ID not found in current list"
+            );
         }
 
         // Update the sorted list in storage

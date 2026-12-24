@@ -132,6 +132,33 @@ module.exports = {
           evmVersion: "cancun"
         }
       }
-    ]
+    ],
+    // Both directly bored and UUPS fee Well implementations are constrained by EIP-170.
+    // Optimizing these artifacts for deployment size preserves headroom without changing
+    // the protocol facets' established optimizer profile.
+    overrides: {
+      "contracts/ecosystem/wells/PintoFeeWell.sol": {
+        version: "0.8.25",
+        settings: {
+          optimizer: {
+            enabled: true,
+            runs: 1
+          },
+          viaIR: true,
+          evmVersion: "cancun"
+        }
+      },
+      "contracts/ecosystem/wells/PintoFeeWellUpgradeable.sol": {
+        version: "0.8.25",
+        settings: {
+          optimizer: {
+            enabled: true,
+            runs: 1
+          },
+          viaIR: true,
+          evmVersion: "cancun"
+        }
+      }
+    }
   }
 };

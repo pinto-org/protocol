@@ -4,10 +4,21 @@ pragma solidity ^0.8.20;
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {AdvancedFarmCall} from "../libraries/LibFarm.sol";
 import {LibTransfer} from "../libraries/Token/LibTransfer.sol";
-import {LibTractor} from "../libraries/LibTractor.sol";
 import {ShipmentRoute} from "../beanstalk/storage/System.sol";
 
 interface IBeanstalk {
+    function grownStalkForDeposit(
+        address account,
+        address token,
+        int96 stem
+    ) external view returns (uint256);
+
+    function eligibleGrownStalkForDeposit(
+        address account,
+        address token,
+        int96 stem
+    ) external view returns (uint256);
+
     enum GerminationSide {
         ODD,
         EVEN,
@@ -26,7 +37,7 @@ interface IBeanstalk {
         uint32 milestoneSeason;
         int96 milestoneStem;
         bytes1 encodeType;
-        uint40 deltaStalkEarnedPerSeason;
+        int40 deltaStalkEarnedPerSeason;
         uint128 gaugePoints;
         uint64 optimalPercentDepositedBdv;
         Implementation gaugePointImplementation;
@@ -117,12 +128,6 @@ interface IBeanstalk {
     function getDeposit(
         address account,
         address token,
-        uint32 season
-    ) external view returns (uint256, uint256);
-
-    function getDeposit(
-        address account,
-        address token,
         int96 stem
     ) external view returns (uint256, uint256);
 
@@ -134,6 +139,28 @@ interface IBeanstalk {
     function getInternalBalance(address account, address token) external view returns (uint256);
 
     function getNonBeanTokenAndIndexFromWell(address well) external view returns (address, uint256);
+
+    function getTokenDepositIdsForAccountPrefix(
+        address account,
+        address token,
+        uint256 limit
+    ) external view returns (uint256[] memory ids);
+
+    function getEligibleRedemptionLpCrates(
+        address account,
+        address well,
+        uint256 maxGrown,
+        uint256 maxToScan,
+        uint256 maxResults
+    )
+        external
+        view
+        returns (
+            int96[] memory stems,
+            uint256[] memory amounts,
+            int96[] memory largestStems,
+            uint256[] memory largestAmounts
+        );
 
     function getTokenDepositIdsForAccount(
         address account,
@@ -148,6 +175,11 @@ interface IBeanstalk {
         external
         view
         returns (uint256, uint256);
+
+    function getMaxAmountIn(
+        address tokenIn,
+        address tokenOut
+    ) external view returns (uint256 amountIn);
 
     function convertWithStalkSlippage(
         bytes calldata convertData,
@@ -233,7 +265,7 @@ interface IBeanstalk {
         address sender,
         address recipient,
         address token,
-        uint32[] calldata seasons,
+        int96[] calldata stems,
         uint256[] calldata amounts
     ) external payable returns (uint256[] memory bdvs);
 

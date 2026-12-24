@@ -59,7 +59,14 @@ library LibFarm {
         }
         address facet = LibFunction.facetForSelector(selector);
         (success, result) = _beanstalkCall(facet, data);
-        LibFunction.checkReturn(success, result);
+        // Preserve custom error selectors and arguments, panic
+        // codes, and Error(string) exactly. Decoding every revert as a string
+        // masks custom errors and prevents clients from preparing atomic Farms.
+        if (!success) {
+            assembly ("memory-safe") {
+                revert(add(result, 32), mload(result))
+            }
+        }
     }
 
     /**

@@ -6,6 +6,7 @@ import "@openzeppelin/contracts/token/ERC20/utils/SafeERC20.sol";
 import "../../interfaces/IBean.sol";
 import "./LibBalance.sol";
 import {LibTokenHook} from "./LibTokenHook.sol";
+import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
 
 /**
  * @title LibTransfer
@@ -43,8 +44,15 @@ library LibTransfer {
         From fromMode,
         To toMode
     ) internal returns (uint256 transferredAmount) {
-        // if the transfer involves internal balances and the token has a hook, call the hook
-        if (fromMode == From.INTERNAL || toMode == To.INTERNAL) {
+        // Tolerant transfers consume at most the available internal balance.
+        // Resolve the quantity before the hook so callbacks see the same amount
+        // that receiveToken consumes (including a zero-balance no-op).
+        if (fromMode == From.INTERNAL_TOLERANT) {
+            amount = Math.min(amount, LibBalance.getInternalBalance(sender, token));
+        }
+        // Mixed and tolerant modes can consume internal balances before the
+        // ERC-20 transfer hook runs. Checkpoint both owners before that debit.
+        if (fromMode != From.EXTERNAL || toMode == To.INTERNAL) {
             LibTokenHook.checkForAndCallPreTransferHook(address(token), sender, recipient, amount);
         }
 

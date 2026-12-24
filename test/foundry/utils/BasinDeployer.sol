@@ -1,6 +1,7 @@
 /**
  * SPDX-License-Identifier: MIT
- **/
+ *
+ */
 pragma solidity ^0.8.20;
 pragma abicoder v2;
 
@@ -9,6 +10,8 @@ import {Utils, console} from "test/foundry/utils/Utils.sol";
 ////// INTERFACES //////
 import {Call, IAquifer} from "contracts/interfaces/basin/IAquifer.sol";
 import {ERC20} from "@openzeppelin/contracts/token/ERC20/ERC20.sol";
+import {PintoFeeSettings} from "contracts/ecosystem/wells/PintoFeeSettings.sol";
+
 import {MockPump} from "contracts/mocks/well/MockPump.sol";
 
 /**
@@ -16,10 +19,21 @@ import {MockPump} from "contracts/mocks/well/MockPump.sol";
  * @notice Test helper contract for Beanstalk tests.
  */
 contract BasinDeployer is Utils {
+    PintoFeeSettings internal pintoFeeSettings;
+    bytes32 internal constant PINTO_PROTOCOL_STORAGE_SLOT =
+        0x06741f336908f68251b66734343999a130e919b88dac7e6c0c020dfd4452a55c;
+
     struct DeployData {
         string name;
         address functionAddress;
         bytes constructorData;
+    }
+
+    /**
+     * @dev Opt-in hook for suites that exercise the production fee-Well architecture.
+     */
+    function usePintoFeeWell() internal pure virtual returns (bool) {
+        return false;
     }
 
     struct DeployWellData {
@@ -44,9 +58,6 @@ contract BasinDeployer is Utils {
     address constant BEAN_USDC_WELL = address(0xBea00ee04D8289aEd04f92EA122a96dC76A91bd7);
     address constant BEAN_USDT_WELL = address(0xbEA00fF437ca7E8354B174339643B4d1814bED33);
     address constant BEAN_WBTC_WELL = address(0xBea00DDe4b34ACDcB1a30442bD2B39CA8Be1b09c);
-
-    string constant BEAN_WETH_WELL_NAME = "BEAN:WETH Constant Product 2 Well";
-    string constant BEAN_WETH_WELL_SYMBOL = "BEANWETHCP2w";
 
     // a list of well functions, pumps, and well implementations.
     address public aquifer;
@@ -95,11 +106,18 @@ contract BasinDeployer is Utils {
 
         // new well implementations should be added here.
         DeployData[] memory wellImplementationDeployData = new DeployData[](1);
-        wellImplementationDeployData[0] = DeployData(
-            "./node_modules/@beanstalk/wells1.2/out/Well.sol/Well.json",
-            WELL_IMPLMENTATION,
-            new bytes(0)
-        );
+        if (usePintoFeeWell()) pintoFeeSettings = new PintoFeeSettings(address(this));
+        wellImplementationDeployData[0] = usePintoFeeWell()
+            ? DeployData(
+                "PintoFeeWell.sol:PintoFeeWell",
+                WELL_IMPLMENTATION,
+                abi.encode(address(pintoFeeSettings))
+            )
+            : DeployData(
+                "./node_modules/@beanstalk/wells1.2/out/Well.sol/Well.json",
+                WELL_IMPLMENTATION,
+                new bytes(0)
+            );
 
         _deployBasin(
             AQUIFER, // aquifer
@@ -130,21 +148,21 @@ contract BasinDeployer is Utils {
 
         // deploy well functions.
         if (verbose) console.log("deploying well functions:");
-        for (uint i; i < wfData.length; ++i) {
+        for (uint256 i; i < wfData.length; ++i) {
             wellFunctions.push(deployCodeWithArgs(wfData[i]));
             if (verbose) console.log("WellFunction", i, "Deployed at:", wellFunctions[i]);
         }
 
         // deploy pumps
         if (verbose) console.log("deploying pump:");
-        for (uint i; i < pumpData.length; i++) {
+        for (uint256 i; i < pumpData.length; i++) {
             pumps.push(deployCodeWithArgs(pumpData[i]));
             if (verbose) console.log("Pump", i, "Deployed at:", pumps[i]);
         }
 
         // deploy implementations
         if (verbose) console.log("deploying well implm:");
-        for (uint i; i < wellImplementationData.length; i++) {
+        for (uint256 i; i < wellImplementationData.length; i++) {
             wellImplementations.push(deployCodeWithArgs(wellImplementationData[i]));
             if (verbose) console.log("Well Implm", i, "Deployed at:", wellImplementations[i]);
         }
@@ -305,7 +323,14 @@ contract BasinDeployer is Utils {
         address wellAddress = IAquifer(aquifer).boreWell(
             wellImplementation,
             encodeWellParams(aquifer, wellEncodedData),
-            abi.encodeWithSignature("init(string,string)", wellName, wellSymbol),
+            usePintoFeeWell()
+                ? abi.encodeWithSignature(
+                    "init(string,string,address)",
+                    wellName,
+                    wellSymbol,
+                    BEANSTALK
+                )
+                : abi.encodeWithSignature("init(string,string)", wellName, wellSymbol),
             salt
         );
 
@@ -329,6 +354,10 @@ contract BasinDeployer is Utils {
             }
             slot++;
         }
+        // PintoFeeWell deliberately keeps its protocol authorization outside the inherited
+        // Basin storage layout. Foundry's fixed-address test deployment etches a bored Well and
+        // therefore must copy this unstructured slot explicitly as well.
+        vm.store(target, PINTO_PROTOCOL_STORAGE_SLOT, vm.load(source, PINTO_PROTOCOL_STORAGE_SLOT));
     }
 
     /**
@@ -359,7 +388,7 @@ contract BasinDeployer is Utils {
         DeployWellData memory wd
     ) internal pure returns (bytes memory) {
         bytes memory packedPumpData;
-        for (uint i; i < wd.pumps.length; i++) {
+        for (uint256 i; i < wd.pumps.length; i++) {
             Call memory pump = wd.pumps[i];
             packedPumpData = abi.encodePacked(
                 packedPumpData,

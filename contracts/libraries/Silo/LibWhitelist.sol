@@ -4,6 +4,7 @@
 
 pragma solidity ^0.8.20;
 
+import {LibAutoConvertPools} from "contracts/libraries/Convert/LibAutoConvertPools.sol";
 import {C} from "../../C.sol";
 import {LibAppStorage} from "../LibAppStorage.sol";
 import {Implementation} from "contracts/beanstalk/storage/System.sol";
@@ -138,12 +139,18 @@ library LibWhitelist {
         }
 
         require(
-            s.sys.silo.assetSettings[token].milestoneSeason == 0,
+            s.sys.silo.assetSettings[token].milestoneSeason == 0 ||
+                s.sys.silo.assetSettings[token].selector == bytes4(0),
             "Whitelist: Token already whitelisted"
         );
         // beanstalk requires all whitelisted assets to have a minimum stalkEarnedPerSeeason
         // of 1 (due to the germination update). set stalkEarnedPerSeason to 1 to prevent revert.
         if (stalkEarnedPerSeason == 0) stalkEarnedPerSeason = 1;
+        // Historical deposits retain their accumulated stem growth on readmission.
+        // Dewhitelisting leaves a live milestone with one stalk/BDV/Season.
+        if (s.sys.silo.assetSettings[token].milestoneSeason != 0) {
+            updateStalkPerBdvPerSeasonForToken(token, stalkEarnedPerSeason);
+        }
         s.sys.silo.assetSettings[token].selector = selector;
         s.sys.silo.assetSettings[token].stalkEarnedPerSeason = stalkEarnedPerSeason;
         s.sys.silo.assetSettings[token].stalkIssuedPerBdv = stalkIssuedPerBdv;
@@ -196,15 +203,17 @@ library LibWhitelist {
         // beanstalk requires a min. stalkEarnedPerSeason of 1.
         if (stalkEarnedPerSeason == 0) stalkEarnedPerSeason = 1;
 
-        // update milestone stem and season.
-        s.sys.silo.assetSettings[token].milestoneStem = LibTokenSilo.stemTipForToken(token);
-        s.sys.silo.assetSettings[token].milestoneSeason = s.sys.season.current;
-
-        // stalkEarnedPerSeason is set to int32 before casting down.
-        s.sys.silo.assetSettings[token].deltaStalkEarnedPerSeason =
-            int40(stalkEarnedPerSeason) -
-            int40(s.sys.silo.assetSettings[token].stalkEarnedPerSeason);
-        s.sys.silo.assetSettings[token].stalkEarnedPerSeason = stalkEarnedPerSeason;
+        // Germination needs the previous Season's rate, even when governance changes
+        // this rate repeatedly in one Season (including remove/readmit).
+        AssetSettings storage settings = s.sys.silo.assetSettings[token];
+        int40 delta = int40(stalkEarnedPerSeason) - int40(settings.stalkEarnedPerSeason);
+        if (settings.milestoneSeason == s.sys.season.current) {
+            delta += settings.deltaStalkEarnedPerSeason;
+        }
+        settings.milestoneStem = LibTokenSilo.stemTipForToken(token);
+        settings.milestoneSeason = s.sys.season.current;
+        settings.deltaStalkEarnedPerSeason = delta;
+        settings.stalkEarnedPerSeason = stalkEarnedPerSeason;
 
         emit UpdatedStalkPerBdvPerSeason(token, stalkEarnedPerSeason, s.sys.season.current);
     }
@@ -281,6 +290,7 @@ library LibWhitelist {
     function dewhitelistToken(address token) internal {
         AppStorage storage s = LibAppStorage.diamondStorage();
 
+        LibAutoConvertPools.beginRemoval(token);
         uint256 tokenStatusIndex = LibWhitelistedTokens.findWhitelistStatusIndex(token);
 
         // before dewhitelisting, verify that `libWhitelistedTokens` are updated.
@@ -310,6 +320,7 @@ library LibWhitelist {
         delete s.sys.silo.assetSettings[token].gaugePointImplementation;
         delete s.sys.silo.assetSettings[token].liquidityWeightImplementation;
 
+        LibAutoConvertPools.finishRemoval(token);
         emit DewhitelistToken(token);
     }
 

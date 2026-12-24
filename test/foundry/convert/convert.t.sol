@@ -2,16 +2,19 @@
 pragma solidity >=0.6.0 <0.9.0;
 pragma abicoder v2;
 
-import {TestHelper, LibTransfer, IMockFBeanstalk, C} from "test/foundry/utils/TestHelper.sol";
-import {IWell, IERC20} from "contracts/interfaces/basin/IWell.sol";
+import {TestHelper, IMockFBeanstalk, C} from "test/foundry/utils/TestHelper.sol";
+import {IWell, Call, IERC20} from "contracts/interfaces/basin/IWell.sol";
+import {MockPump} from "contracts/mocks/well/MockPump.sol";
+import {IPintoFeeWell} from "contracts/interfaces/basin/IPintoFeeWell.sol";
 import {LibConvertData} from "contracts/libraries/Convert/LibConvertData.sol";
 import {GaugeId} from "contracts/beanstalk/storage/System.sol";
-import {BeanstalkPrice} from "contracts/ecosystem/price/BeanstalkPrice.sol";
 import {MockToken} from "contracts/mocks/MockToken.sol";
 import {LibPRBMathRoundable} from "contracts/libraries/Math/LibPRBMathRoundable.sol";
 import {LibGaugeHelpers} from "contracts/libraries/Gauge/LibGaugeHelpers.sol";
 import {LibEvaluate} from "contracts/libraries/LibEvaluate.sol";
 import {Decimal} from "contracts/libraries/Decimal.sol";
+import {ConvertGettersFacet} from "contracts/beanstalk/facets/silo/ConvertGettersFacet.sol";
+import {Vm} from "forge-std/Vm.sol";
 import "forge-std/console.sol";
 
 /**
@@ -23,11 +26,16 @@ import "forge-std/console.sol";
  * peg maintenance. See {LibConvert} for more information on specific convert types.
  */
 contract ConvertTest is TestHelper {
+    function usePintoFeeWell() internal pure override returns (bool) {
+        return true;
+    }
     int256 MAX_GROWN_STALK_SLIPPAGE = 1e18;
+
     struct ConvertData {
         uint256 initalWellBeanBalance;
         uint256 initalLPbalance;
         uint256 initalBeanBalance;
+        uint256 initialBeanSupply;
     }
 
     event Convert(
@@ -50,7 +58,6 @@ contract ConvertTest is TestHelper {
     );
     // Interfaces.
     IMockFBeanstalk convert = IMockFBeanstalk(BEANSTALK);
-    BeanstalkPrice beanstalkPrice = BeanstalkPrice(0xD0fd333F7B30c7925DEBD81B7b7a4DFE106c3a5E);
 
     // MockTokens.
     MockToken weth = MockToken(WETH);
@@ -103,8 +110,8 @@ contract ConvertTest is TestHelper {
 
         assertEq(
             bs.getMaxAmountIn(BEAN, well),
-            beanAmount,
-            "BEAN -> WELL maxAmountIn should be beanAmount"
+            _reserveGapAbovePeg(),
+            "cap follows actual reserves after setup fee burn"
         );
         assertEq(bs.getMaxAmountIn(well, BEAN), 0, "WELL -> BEAN maxAmountIn should be 0");
 
@@ -116,8 +123,13 @@ contract ConvertTest is TestHelper {
         assertEq(bs.getMaxAmountIn(BEAN, well), 0, "BEAN -> WELL maxAmountIn should be 0");
         // convert lp amount to beans:
         uint256 lpAmountOut = bs.getMaxAmountIn(well, BEAN);
-        uint256 beansOut = IWell(well).getRemoveLiquidityOneTokenOut(lpAmountOut, bean);
-        assertEq(beansOut, beanAmount, "beansOut should equal beanAmount");
+        uint256 beansOut = IPintoFeeWell(well).getRemovePintoLiquidityFromProtocolOut(lpAmountOut);
+        assertApproxEqAbs(
+            beansOut,
+            _reserveGapBelowPeg(),
+            1,
+            "gross output reaches peg within conservative rounding"
+        );
     }
 
     /**
@@ -200,15 +212,16 @@ contract ConvertTest is TestHelper {
     function test_convertBeanToWell_beyondPeg(uint256 beansRemovedFromWell) public {
         multipleBeanDepositSetup();
 
+        // Fee-bearing fixture withdrawal also burns Pinto; leave room above the Silo minimum.
         uint256 beanWellAmount = bound(
             beansRemovedFromWell,
-            C.WELL_MINIMUM_BEAN_BALANCE,
-            bean.balanceOf(well) - 1
+            2 * C.WELL_MINIMUM_BEAN_BALANCE,
+            bean.balanceOf(well) - 100
         );
 
         setReserves(well, beanWellAmount, weth.balanceOf(well));
 
-        uint256 expectedBeansConverted = 10000e6 - beanWellAmount;
+        uint256 expectedBeansConverted = _reserveGapAbovePeg();
         uint256 expectedAmtOut = bs.getAmountOut(BEAN, well, expectedBeansConverted);
 
         // create encoding for a bean -> well convert.
@@ -227,10 +240,36 @@ contract ConvertTest is TestHelper {
 
         vm.expectEmit();
         emit Convert(farmers[0], BEAN, well, expectedBeansConverted, expectedAmtOut, bdv, bdv);
+        uint256 supplyBefore = bean.totalSupply();
         vm.prank(farmers[0]);
         convert.convert(convertData, new int96[](1), amounts);
 
-        assertEq(bs.getMaxAmountIn(BEAN, well), 0, "BEAN -> WELL maxAmountIn should be 0");
+        // The legacy reserve-gap cap is conservative: fee burns leave this much
+        // further room to add Pinto, rather than overshooting below the peg.
+        assertEq(bs.getMaxAmountIn(BEAN, well), supplyBefore - bean.totalSupply());
+    }
+
+    function test_ordinaryPintoConvertRejectsFeeRoundedDustWithoutMovingAssets() public {
+        multipleBeanDepositSetup();
+        setReserves(well, bean.balanceOf(well) - 100, weth.balanceOf(well));
+        uint256 pintoBefore = bean.balanceOf(BEANSTALK);
+        uint256 reserveBefore = bean.balanceOf(well);
+        uint256 supplyBefore = IERC20(well).totalSupply();
+        uint256[] memory amounts = new uint256[](1);
+        amounts[0] = 1;
+
+        vm.expectRevert("Convert: BDV or amount is 0.");
+        vm.prank(farmers[0]);
+        convert.convert(
+            convertEncoder(LibConvertData.ConvertKind.BEANS_TO_WELL_LP, well, 1, 0),
+            new int96[](1),
+            amounts
+        );
+
+        assertEq(bean.balanceOf(BEANSTALK), pintoBefore);
+        assertEq(bean.balanceOf(well), reserveBefore);
+        assertEq(IERC20(well).totalSupply(), supplyBefore);
+        assertEq(bean.allowance(BEANSTALK, well), 0);
     }
 
     /**
@@ -261,8 +300,6 @@ contract ConvertTest is TestHelper {
         emit Convert(farmers[0], BEAN, well, beansConverted, expectedAmtOut, 0, 0);
         vm.prank(farmers[0]);
         convert.convert(convertData, new int96[](1), amounts);
-
-        int256 newDeltaB = bs.poolCurrentDeltaB(well);
 
         // verify deltaB.
         // assertEq(bs.getMaxAmountIn(BEAN, well), deltaB - beansConverted, 'BEAN -> WELL maxAmountIn should be deltaB - beansConverted');
@@ -321,7 +358,6 @@ contract ConvertTest is TestHelper {
             ) = getConvertDownData(well, beansToConvert);
 
             (uint256 amount, ) = bs.getDeposit(farmers[0], BEAN, int96(0));
-            uint256 grownStalk = bs.grownStalkForDeposit(farmers[0], BEAN, int96(0));
             uint256 grownStalkConverting = (beansToConvert *
                 bs.grownStalkForDeposit(farmers[0], BEAN, int96(0))) / amount;
             uint256 grownStalkLost = (grownStalkConverting * expectedPenaltyRatio) / 1e18;
@@ -370,7 +406,7 @@ contract ConvertTest is TestHelper {
             assertEq(rollingSeasonsAbovePeg, 1, "rollingSeasonsAbovePeg should be 1");
 
             assertGt(penaltyRatio, 0, "t=1 penaltyRatio should be greater than 0");
-            assertEq(penaltyRatio, 503257521242652939, "t=1 hardcoded ratio mismatch");
+            assertEq(penaltyRatio, 503264632470144057, "t=1 ratio with 25bps buy-and-burn fee");
 
             uint256 beansToConvert = 50e6;
             (
@@ -380,7 +416,6 @@ contract ConvertTest is TestHelper {
             ) = getConvertDownData(well, beansToConvert);
 
             (uint256 amount, ) = bs.getDeposit(farmers[0], BEAN, int96(0));
-            uint256 grownStalk = bs.grownStalkForDeposit(farmers[0], BEAN, int96(0));
             uint256 grownStalkConverting = (beansToConvert *
                 bs.grownStalkForDeposit(farmers[0], BEAN, int96(0))) / amount;
             uint256 grownStalkLost = (grownStalkConverting * penaltyRatio) / 1e18;
@@ -457,7 +492,6 @@ contract ConvertTest is TestHelper {
 
         // Convert. LP done germinating. Penalized only the gap from germinating stalk amount.
         (uint256 amount, ) = bs.getDeposit(farmers[0], BEAN, int96(0));
-        uint256 grownStalk = bs.grownStalkForDeposit(farmers[0], BEAN, int96(0));
         uint256 grownStalkConverting = (beansToConvert *
             bs.grownStalkForDeposit(farmers[0], BEAN, int96(0))) / amount;
         uint256 lowerL2sr = bs.getLpToSupplyRatioLowerBound();
@@ -513,7 +547,6 @@ contract ConvertTest is TestHelper {
         ) = getConvertDownData(well, beansToConvert);
 
         (uint256 amount, ) = bs.getDeposit(farmers[0], BEAN, int96(0));
-        uint256 grownStalk = bs.grownStalkForDeposit(farmers[0], BEAN, int96(0));
         uint256 grownStalkConverting = (beansToConvert *
             bs.grownStalkForDeposit(farmers[0], BEAN, int96(0))) / amount;
 
@@ -704,12 +737,7 @@ contract ConvertTest is TestHelper {
         // verify convert succeeds with max slippage.
         uint256 snapshot = vm.snapshot();
         vm.prank(farmers[0]);
-        (int96 toStem, , , uint256 fromBdv, ) = convert.convertWithStalkSlippage(
-            convertData,
-            stems,
-            amounts,
-            MAX_GROWN_STALK_SLIPPAGE
-        );
+        convert.convertWithStalkSlippage(convertData, stems, amounts, MAX_GROWN_STALK_SLIPPAGE);
         vm.revertTo(snapshot);
 
         // verify convert reverts with slippage > max slippage.
@@ -970,15 +998,6 @@ contract ConvertTest is TestHelper {
         // convert factor behavior depends on bonus effectiveness
         // convert capacity decreases.
         // see whitepaper for expected delta change.
-        uint256 expectedDeltaChange = 1e12 /
-            LibGaugeHelpers.linearInterpolation(
-                testState.lpToSupplyRatio.value,
-                true,
-                bs.getLpToSupplyRatioLowerBound(),
-                bs.getLpToSupplyRatioUpperBound(),
-                gd.minDeltaCapacity,
-                gd.maxDeltaCapacity
-            );
 
         uint256 targetSeasons = LibGaugeHelpers.linearInterpolation(
             testState.podRate.value,
@@ -1121,8 +1140,8 @@ contract ConvertTest is TestHelper {
 
     // verify convert up bonus is applied when converting.
     function test_convertWellToBeanGeneralWithBonus() public {
-        uint256 baseStalkedGainedFromConverting = 90585590000000000;
-        uint256 lpMinted = multipleWellDepositSetup();
+        uint256 baseStalkedGainedFromConverting;
+        multipleWellDepositSetup();
 
         uint256 deltaB = 1000e6;
 
@@ -1160,13 +1179,14 @@ contract ConvertTest is TestHelper {
         bs.mowAll(farmers[0]);
         uint256 usersStalkBefore = bs.balanceOfStalk(farmers[0]);
         uint256 snapshot = vm.snapshot();
+        baseStalkedGainedFromConverting = stalkGainedWithoutConvertBonus(convertData, amounts);
 
         LibGaugeHelpers.ConvertBonusGaugeValue memory gv = abi.decode(
             bs.getGaugeValue(GaugeId.CONVERT_UP_BONUS),
             (LibGaugeHelpers.ConvertBonusGaugeValue)
         );
         uint256 amountConverted = 100000000;
-        uint256 expectedBdvBonus = 32900068;
+        uint256 expectedBdvBonus = 32818558; // 25bps burn + Math.ceilDiv bonus capacity rounding.
         uint256 expectedStalkBonus = 329000684615378400;
 
         vm.expectEmit(true, true, true, false);
@@ -1255,12 +1275,11 @@ contract ConvertTest is TestHelper {
     function test_convertsBeanToWellGeneral(uint256 deltaB, uint256 beansConverted) public {
         multipleBeanDepositSetup();
 
-        deltaB = bound(deltaB, 2, bean.balanceOf(well) - C.WELL_MINIMUM_BEAN_BALANCE);
+        deltaB = bound(deltaB, 100, bean.balanceOf(well) - 2 * C.WELL_MINIMUM_BEAN_BALANCE);
         setReserves(well, bean.balanceOf(well) - deltaB, weth.balanceOf(well));
 
-        beansConverted = bound(beansConverted, 2, deltaB);
-
-        uint256 expectedAmtOut = bs.getAmountOut(BEAN, well, beansConverted);
+        deltaB = _reserveGapAbovePeg();
+        beansConverted = bound(beansConverted, 100, deltaB);
 
         // create encoding for a bean -> well convert.
         bytes memory convertData = convertEncoder(
@@ -1279,14 +1298,15 @@ contract ConvertTest is TestHelper {
 
         // vm.expectEmit();
         // emit Convert(farmers[0], BEAN, well, beansConverted, expectedAmtOut, 0, 0);
+        uint256 supplyBefore = bean.totalSupply();
         vm.prank(farmers[0]);
         convert.convert(convertData, stems, amounts);
 
         // verify deltaB.
         assertEq(
             bs.getMaxAmountIn(BEAN, well),
-            deltaB - beansConverted,
-            "BEAN -> WELL maxAmountIn should be deltaB - beansConverted"
+            deltaB - beansConverted + supplyBefore - bean.totalSupply(),
+            "remaining capacity includes the Pinto burned as fees"
         );
     }
 
@@ -1334,12 +1354,15 @@ contract ConvertTest is TestHelper {
     function test_convertWellToBean_beyondPeg(uint256 beansAddedToWell) public {
         multipleWellDepositSetup();
 
-        beansAddedToWell = bound(beansAddedToWell, 1, 10000e6);
+        beansAddedToWell = bound(beansAddedToWell, 100, 10000e6);
         uint256 beanWellAmount = bean.balanceOf(well) + beansAddedToWell;
 
         setReserves(well, beanWellAmount, weth.balanceOf(well));
 
         uint256 maxLPin = bs.getMaxAmountIn(well, BEAN);
+        uint256 expectedOutput = bs.getAmountOut(well, BEAN, maxLPin);
+        beansAddedToWell = _reserveGapBelowPeg();
+        uint256 supplyBefore = bean.totalSupply();
 
         // create encoding for a well -> bean convert.
         bytes memory convertData = convertEncoder(
@@ -1357,7 +1380,14 @@ contract ConvertTest is TestHelper {
         vm.prank(farmers[0]);
         convert.convert(convertData, new int96[](1), amounts);
 
-        assertEq(bs.getMaxAmountIn(well, BEAN), 0, "WELL -> BEAN maxAmountIn should be 0");
+        assertRemainingConvertOutput(
+            beansAddedToWell - expectedOutput - (supplyBefore - bean.totalSupply())
+        );
+        assertEq(
+            bs.getMaxAmountIn(BEAN, well),
+            0,
+            "ordinary exit fees must not cause a peg overshoot"
+        );
     }
 
     /**
@@ -1385,9 +1415,13 @@ contract ConvertTest is TestHelper {
 
         deltaB = bound(deltaB, 1e6, 1000 ether);
         setReserves(well, bean.balanceOf(well) + deltaB, weth.balanceOf(well));
-        uint256 initalWellBeanBalance = bean.balanceOf(well);
-        uint256 initalLPbalance = MockToken(well).totalSupply();
-        uint256 initalBeanBalance = bean.balanceOf(BEANSTALK);
+        deltaB = _reserveGapBelowPeg();
+        ConvertData memory initial = ConvertData(
+            bean.balanceOf(well),
+            MockToken(well).totalSupply(),
+            bean.balanceOf(BEANSTALK),
+            bean.totalSupply()
+        );
 
         uint256 maxLpIn = bs.getMaxAmountIn(well, BEAN);
         lpConverted = bound(lpConverted, minLp, lpMinted / 2);
@@ -1419,25 +1453,24 @@ contract ConvertTest is TestHelper {
         (int96 toStem, , , , ) = convert.convert(convertData, new int96[](1), amounts);
         int96 germinatingStem = bs.getGerminatingStem(address(well));
 
-        // the new maximum amount out should be the difference between the deltaB and the expected amount out.
-        assertEq(
-            bs.getAmountOut(well, BEAN, bs.getMaxAmountIn(well, BEAN)),
-            deltaB - expectedAmtOut,
-            "amountOut does not equal deltaB - expectedAmtOut"
+        assertRemainingConvertOutput(
+            deltaB - expectedAmtOut - (initial.initialBeanSupply - bean.totalSupply())
         );
         assertEq(
             bean.balanceOf(well),
-            initalWellBeanBalance - expectedAmtOut,
-            "well bean balance does not equal initalWellBeanBalance - expectedAmtOut"
+            initial.initalWellBeanBalance -
+                expectedAmtOut -
+                (initial.initialBeanSupply - bean.totalSupply()),
+            "Well reserve equals input reserve less output and burn"
         );
         assertEq(
             MockToken(well).totalSupply(),
-            initalLPbalance - lpConverted,
+            initial.initalLPbalance - lpConverted,
             "well LP balance does not equal initalLPbalance - lpConverted"
         );
         assertEq(
             bean.balanceOf(BEANSTALK),
-            initalBeanBalance + expectedAmtOut,
+            initial.initalBeanBalance + expectedAmtOut,
             "bean balance does not equal initalBeanBalance + expectedAmtOut"
         );
         assertLt(toStem, germinatingStem, "toStem should be less than germinatingStem");
@@ -1463,10 +1496,12 @@ contract ConvertTest is TestHelper {
 
         deltaB = bound(deltaB, 1e6, 1000 ether);
         setReserves(well, bean.balanceOf(well) + deltaB, weth.balanceOf(well));
+        deltaB = _reserveGapBelowPeg();
         ConvertData memory convertData = ConvertData(
             bean.balanceOf(well),
             MockToken(well).totalSupply(),
-            bean.balanceOf(BEANSTALK)
+            bean.balanceOf(BEANSTALK),
+            bean.totalSupply()
         );
 
         lpConverted = bound(lpConverted, minLp, lpMinted);
@@ -1474,8 +1509,9 @@ contract ConvertTest is TestHelper {
         // if the maximum LP that can be used is less than
         // the amount that the user wants to convert,
         // cap the amount to the maximum LP that can be used.
-        if (lpConverted > bs.getMaxAmountIn(well, BEAN))
+        if (lpConverted > bs.getMaxAmountIn(well, BEAN)) {
             lpConverted = bs.getMaxAmountIn(well, BEAN);
+        }
 
         uint256 expectedAmtOut = bs.getAmountOut(well, BEAN, lpConverted);
         vm.warp(block.timestamp + 1800); // warp to halfway through the season.
@@ -1505,16 +1541,15 @@ contract ConvertTest is TestHelper {
             amounts
         );
 
-        // the new maximum amount out should be the difference between the deltaB and the expected amount out.
-        assertEq(
-            bs.getAmountOut(well, BEAN, bs.getMaxAmountIn(well, BEAN)),
-            deltaB - expectedAmtOut,
-            "amountOut does not equal deltaB - expectedAmtOut"
+        assertRemainingConvertOutput(
+            deltaB - expectedAmtOut - (convertData.initialBeanSupply - bean.totalSupply())
         );
         assertEq(
             bean.balanceOf(well),
-            convertData.initalWellBeanBalance - expectedAmtOut,
-            "well bean balance does not equal initalWellBeanBalance - expectedAmtOut"
+            convertData.initalWellBeanBalance -
+                expectedAmtOut -
+                (convertData.initialBeanSupply - bean.totalSupply()),
+            "Well reserve equals input reserve less output and burn"
         );
         assertEq(
             MockToken(well).totalSupply(),
@@ -1574,10 +1609,82 @@ contract ConvertTest is TestHelper {
         amountOut = IWell(well).sync(account, 0);
     }
 
+    function stalkGainedWithoutConvertBonus(
+        bytes memory convertData,
+        uint256[] memory amounts
+    ) internal returns (uint256 gained) {
+        // Use the same fee-bearing conversion as the baseline for isolating the bonus.
+        uint256 snapshot = vm.snapshot();
+        bs.mockUpdateStalkPerBdvBonus(0);
+        uint256 beforeStalk = bs.balanceOfStalk(farmers[0]);
+        vm.prank(farmers[0]);
+        convert.convert(convertData, new int96[](1), amounts);
+        gained = bs.balanceOfStalk(farmers[0]) - beforeStalk;
+        vm.revertTo(snapshot);
+    }
+
+    function assertRemainingConvertOutput(uint256 remainingDeficit) internal view {
+        // The remaining reserve deficit is quoted net of the ordinary one-token exit fee.
+        assertApproxEqAbs(
+            bs.getAmountOut(well, BEAN, bs.getMaxAmountIn(well, BEAN)),
+            (remainingDeficit * (10_000 - IPintoFeeWell(well).swapFeeBps())) / 10_000,
+            1,
+            "remaining output should include the ordinary exit fee"
+        );
+    }
+
+    // CP2 fixture: ETH = $1000, Pinto six decimals. Setup operations pay fees
+    // too, so requested reserve changes are not identical to final reserve changes.
+    function _reserveGapAbovePeg() internal view returns (uint256) {
+        uint256[] memory r = IWell(well).getReserves();
+        return r[1] / 1e9 - r[0];
+    }
+
+    function _reserveGapBelowPeg() internal view returns (uint256) {
+        uint256[] memory r = IWell(well).getReserves();
+        return r[0] - r[1] / 1e9;
+    }
+
     function getMinLPin() internal view returns (uint256) {
-        uint256[] memory amountIn = new uint256[](2);
-        amountIn[0] = 1;
-        return IWell(well).getAddLiquidityOut(amountIn);
+        // Reserve enough gross output for a nonzero net amount after fee and LP rounding.
+        return IPintoFeeWell(well).getAddPintoLiquidityFromProtocolOut(3);
+    }
+
+    /// @dev a permissionless anti-lambda repricing during Rain moves no
+    /// capital out of the Silo, so it keeps the owner's Rain entitlement (capped at its Roots).
+    function test_antiLambdaRepricingDuringRainKeepsRainRoots() public {
+        uint256 lpMinted = multipleWellDepositSetup();
+        season.rainSunrise(); // start Rain
+        bs.mow(farmers[0], well);
+        uint256 rainRootsBefore = bs.balanceOfRainRoots(farmers[0]);
+        assertGt(rainRootsBefore, 0, "owner holds Rain Roots");
+
+        // Lower the LP's BDV by removing Pinto from the Well.
+        MockToken(weth).mint(well, 50 ether);
+        IWell(well).shift(IERC20(bean), 0, users[2]);
+        IWell(well).shift(IERC20(bean), 0, users[2]);
+
+        uint256 amount = lpMinted / 2;
+        (, uint256 bdvBefore) = bs.getDeposit(farmers[0], well, 0);
+        int96[] memory stems = new int96[](1);
+        uint256[] memory amounts = new uint256[](1);
+        amounts[0] = amount;
+        bytes memory convertData = abi.encode(
+            LibConvertData.ConvertKind.ANTI_LAMBDA_LAMBDA,
+            amount,
+            well,
+            farmers[0]
+        );
+
+        // Any caller may reprice the deposit.
+        vm.prank(users[2]);
+        (int96 toStem, , , , ) = convert.convert(convertData, stems, amounts);
+        (, uint256 bdvAfter) = bs.getDeposit(farmers[0], well, toStem);
+        assertLt(bdvAfter, bdvBefore, "BDV repriced down");
+
+        uint256 roots = bs.balanceOfRoots(farmers[0]);
+        uint256 expected = rainRootsBefore < roots ? rainRootsBefore : roots;
+        assertEq(bs.balanceOfRainRoots(farmers[0]), expected, "Rain Roots kept");
     }
 
     //////////// LAMBDA/LAMBDA ////////////
@@ -1593,7 +1700,7 @@ contract ConvertTest is TestHelper {
         // due to its manipulation resistant nature.
         // Thus, A pump needs a block to elapsed to update,
         // or another transaction by the well (if using the mock pump).
-        MockToken(bean).mint(well, bound(deltaB, 1, 1000e6));
+        MockToken(bean).mint(well, bound(deltaB, 2, 1000e6));
         IWell(well).shift(IERC20(weth), 0, farmers[0]);
         IWell(well).shift(IERC20(weth), 0, farmers[0]);
 
@@ -1744,10 +1851,8 @@ contract ConvertTest is TestHelper {
         beansConverted = bound(beansConverted, 100, deltaB);
 
         // get from/to bdvs
-        uint256 bdv = bs.bdv(BEAN, beansConverted);
 
         // snapshot rain roots state
-        uint256 expectedAmtOut = bs.getAmountOut(BEAN, well, beansConverted);
         uint256 expectedFarmerRainRoots = bs.balanceOfRainRoots(farmers[0]);
         uint256 expectedTotalRainRoots = bs.totalRainRoots();
 
@@ -1808,8 +1913,6 @@ contract ConvertTest is TestHelper {
         // cap the amount to the maximum LP that can be used.
         if (lpConverted > maxLpIn) lpConverted = maxLpIn;
 
-        uint256 expectedAmtOut = bs.getAmountOut(well, BEAN, lpConverted);
-
         // create encoding for a well -> bean convert.
         bytes memory convertData = convertEncoder(
             LibConvertData.ConvertKind.WELL_LP_TO_BEANS,
@@ -1819,7 +1922,6 @@ contract ConvertTest is TestHelper {
         );
 
         // get from/to bdvs
-        uint256 bdv = bs.bdv(well, lpConverted);
 
         uint256[] memory amounts = new uint256[](1);
         amounts[0] = lpConverted;
@@ -1829,8 +1931,7 @@ contract ConvertTest is TestHelper {
 
         // convert well lp to beans
         vm.prank(farmers[0]);
-        (int96 toStem, , , , ) = convert.convert(convertData, new int96[](1), amounts);
-        int96 germinatingStem = bs.getGerminatingStem(address(well));
+        convert.convert(convertData, new int96[](1), amounts);
 
         // assert that the farmer did not lose any rain roots as a result of the convert
         assertEq(
@@ -1918,7 +2019,9 @@ contract ConvertTest is TestHelper {
         amounts[0] = beansToConvert;
     }
 
-    /** disables the rate penalty for a convert */
+    /**
+     * disables the rate penalty for a convert
+     */
     function disableRatePenalty() internal {
         // sets the convert penalty at 1.025e6 (1.025$)
         bs.setConvertDownPenaltyRate(1.025e6);
@@ -1933,8 +2036,6 @@ contract ConvertTest is TestHelper {
      * @notice verify above peg behaviour with the convert gauge system.
      */
     function test_convertBelowMintThreshold(uint256 deltaB) public {
-        uint256 supply = IERC20(bean).totalSupply();
-
         deltaB = bound(deltaB, 100e6, 1000e6);
 
         // initialize the bean amount above threshold to 10M
@@ -1942,6 +2043,7 @@ contract ConvertTest is TestHelper {
 
         // Set positive deltaB for the test scenario
         setDeltaBforWell(int256(deltaB), BEAN_ETH_WELL, WETH);
+        uint256 actualDeltaB = uint256(bs.poolCurrentDeltaB(BEAN_ETH_WELL));
 
         // call sunrise to update the gauge
         warpToNextSeasonAndUpdateOracles();
@@ -1970,9 +2072,9 @@ contract ConvertTest is TestHelper {
         assertEq(gd.rollingSeasonsAbovePegCap, 12, "rollingSeasonsAbovePegCap should be 12");
         assertApproxEqAbs(
             gd.beansMintedAbovePeg,
-            deltaB,
+            actualDeltaB,
             1,
-            "beansMintedAbovePeg should be deltaB"
+            "beansMintedAbovePeg should equal the post-fee deltaB"
         );
 
         assertEq(
@@ -2057,6 +2159,7 @@ contract ConvertTest is TestHelper {
     function test_convertGaugeIncreasesBeanAmountAboveThreshold() public {
         // deltaB setup.
         setDeltaBforWell(100e6, BEAN_ETH_WELL, WETH);
+        uint256 actualDeltaB = uint256(bs.poolCurrentDeltaB(BEAN_ETH_WELL));
         warpToNextSeasonAndUpdateOracles();
         bs.sunrise();
 
@@ -2080,7 +2183,11 @@ contract ConvertTest is TestHelper {
         // 1) the bean amount minted above peg is increased by the correct amount.
         // 2) the threshold hit flag is set to false.
 
-        assertEq(gd.beansMintedAbovePeg, 100e6, "beansMintedAbovePeg should be 100e6");
+        assertEq(
+            gd.beansMintedAbovePeg,
+            actualDeltaB,
+            "beansMintedAbovePeg should equal post-fee deltaB"
+        );
         assertEq(gd.thresholdSet, true, "thresholdSet should be true");
         assertEq(gv.penaltyRatio, 1e18, "penaltyRatio should be 100%");
 
@@ -2316,6 +2423,110 @@ contract ConvertTest is TestHelper {
         }
     }
 
+    //////////// CONVERT DOWN AT THE QUOTED RATE ////////////
+
+    // The down-penalty prices the Well from the pump's EMA reserves, which a convert does not
+    // move within its block, and adds the converted Pinto once. These tests do a real convert
+    // and check that the amount quoted by `getMaxAmountInAtRate` is penalty-free and that
+    // only the Pinto beyond it is penalised.
+
+    uint256 constant QUOTED_RATE_PENALTY_RATE = 1.02e6;
+
+    /// @dev Mature Pinto deposit, 100% penalty ratio and price above the penalty rate.
+    function setupConvertDownAtQuotedRate() internal {
+        bean.mint(farmers[0], 100_000e6);
+        bean.mint(0x0000000000000000000000000000000000000001, 200_000e6);
+        vm.prank(farmers[0]);
+        bs.deposit(BEAN, 50_000e6, 0);
+        sowAmountForFarmer(farmers[0], 100_000e6); // Prevent flood.
+        passGermination();
+        // Let Grown Stalk accrue well beyond the non-germinating minimum.
+        for (uint256 i; i < 40; i++) {
+            warpToNextSeasonAndUpdateOracles();
+            vm.roll(block.number + 1800);
+            bs.sunrise();
+        }
+        bs.setBeanMintedThreshold(1000e6);
+        bs.setBeansMintedAbovePeg(0);
+        bs.setPenaltyRatio(1e18); // 100% penalty ratio
+        bs.setConvertDownPenaltyRate(QUOTED_RATE_PENALTY_RATE);
+        setDeltaBforWell(int256(5000e6), BEAN_ETH_WELL, WETH);
+        updateAllChainlinkOraclesWithPreviousData();
+        updateAllChainlinkOraclesWithPreviousData();
+    }
+
+    /// @dev Converts `beans` from the Pinto deposit at stem 0 into the Well.
+    function convertDownFromStemZero(
+        uint256 beans,
+        bool zeroSlippage
+    ) internal returns (uint256 grownStalkBefore, uint256 grownStalkAfter) {
+        (
+            bytes memory convertData,
+            int96[] memory stems,
+            uint256[] memory amounts
+        ) = getConvertDownData(well, beans);
+        (uint256 deposited, ) = bs.getDeposit(farmers[0], BEAN, int96(0));
+        grownStalkBefore =
+            (beans * bs.grownStalkForDeposit(farmers[0], BEAN, int96(0))) /
+            deposited;
+
+        int96 toStem;
+        vm.prank(farmers[0]);
+        if (zeroSlippage) {
+            (toStem, , , , ) = convert.convert(convertData, stems, amounts);
+        } else {
+            (toStem, , , , ) = convert.convertWithStalkSlippage(
+                convertData,
+                stems,
+                amounts,
+                MAX_GROWN_STALK_SLIPPAGE
+            );
+        }
+        grownStalkAfter = bs.grownStalkForDeposit(farmers[0], well, toStem);
+    }
+
+    /// @notice Converting exactly the quoted amount succeeds with zero Stalk slippage and
+    /// keeps all Grown Stalk.
+    function test_convertDownAtQuotedRate_noPenalty() public {
+        setupConvertDownAtQuotedRate();
+        uint256 quoted = bs.getMaxAmountInAtRate(BEAN, BEAN_ETH_WELL, QUOTED_RATE_PENALTY_RATE);
+        assertGt(quoted, 0, "quote should be non-zero");
+
+        (uint256 grownStalkBefore, uint256 grownStalkAfter) = convertDownFromStemZero(quoted, true);
+        assertGt(grownStalkBefore, 0, "deposit should have Grown Stalk");
+        assertEq(grownStalkAfter, grownStalkBefore, "quoted amount should be penalty-free");
+    }
+
+    /// @notice Same as above when the quote and the convert happen in a later block, so the
+    /// convert is the first Well interaction of its block and updates the pump.
+    function test_convertDownAtQuotedRate_noPenaltyNextBlock() public {
+        setupConvertDownAtQuotedRate();
+        vm.warp(block.timestamp + 2);
+        vm.roll(block.number + 1);
+        uint256 quoted = bs.getMaxAmountInAtRate(BEAN, BEAN_ETH_WELL, QUOTED_RATE_PENALTY_RATE);
+
+        (uint256 grownStalkBefore, uint256 grownStalkAfter) = convertDownFromStemZero(quoted, true);
+        assertEq(grownStalkAfter, grownStalkBefore, "quoted amount should be penalty-free");
+    }
+
+    /// @notice Converting twice the quoted amount penalises only the half beyond the rate:
+    /// with a 100% penalty ratio, exactly half the Grown Stalk is lost, not all of it.
+    function test_convertDownBeyondQuotedRate_penalisesOnlyExcess() public {
+        setupConvertDownAtQuotedRate();
+        uint256 quoted = bs.getMaxAmountInAtRate(BEAN, BEAN_ETH_WELL, QUOTED_RATE_PENALTY_RATE);
+
+        (uint256 grownStalkBefore, uint256 grownStalkAfter) = convertDownFromStemZero(
+            quoted * 2,
+            false
+        );
+        assertApproxEqRel(
+            grownStalkAfter,
+            grownStalkBefore / 2,
+            0.0001e18,
+            "only the Pinto beyond the rate should be penalised"
+        );
+    }
+
     //////////// DEWHITELISTED CONVERT TESTS ////////////
 
     /**
@@ -2391,30 +2602,6 @@ contract ConvertTest is TestHelper {
         vm.expectRevert("Convert: Invalid Well");
         vm.prank(farmers[0]);
         convert.convert(convertData, stems, amounts);
-    }
-
-    function getConvertUpData(
-        address well,
-        uint256 lpToConvert
-    )
-        private
-        view
-        returns (bytes memory convertData, int96[] memory stems, uint256[] memory amounts)
-    {
-        convertData = convertEncoder(
-            LibConvertData.ConvertKind.WELL_LP_TO_BEANS,
-            well, // well
-            lpToConvert, // amountIn
-            0 // minOut
-        );
-        stems = new int96[](1);
-        stems[0] = int96(0);
-        amounts = new uint256[](1);
-        amounts[0] = lpToConvert;
-    }
-
-    function max(uint256 a, uint256 b) internal pure returns (uint256) {
-        return a > b ? a : b;
     }
 
     function min(uint256 a, uint256 b) internal pure returns (uint256) {
@@ -2571,7 +2758,7 @@ contract ConvertTest is TestHelper {
         // Create deposits across different seasons and track their stems
         int96[] memory allStems = new int96[](numDeposits);
         vm.startPrank(farmers[0]);
-        for (uint i = 0; i < allStems.length; i++) {
+        for (uint256 i = 0; i < allStems.length; i++) {
             // Get current stem before deposit
             allStems[i] = bs.stemTipForToken(BEAN);
             bs.deposit(BEAN, 10000e6, 0);
@@ -2944,7 +3131,7 @@ contract ConvertTest is TestHelper {
         // Create deposits and track stems
         int96[] memory stems = new int96[](numDeposits);
         vm.startPrank(farmers[0]);
-        for (uint i = 0; i < numDeposits; i++) {
+        for (uint256 i = 0; i < numDeposits; i++) {
             stems[i] = bs.stemTipForToken(BEAN);
             bs.deposit(BEAN, depositAmount, 0);
             if (i < numDeposits - 1) season.siloSunrise(0);
@@ -2963,7 +3150,7 @@ contract ConvertTest is TestHelper {
         convertAmounts[2] = 3000e6;
 
         // Create AL2L convert for each deposit
-        for (uint i = 0; i < numDeposits; i++) {
+        for (uint256 i = 0; i < numDeposits; i++) {
             int96[] memory stemArray = new int96[](1);
             stemArray[0] = stems[i];
             uint256[] memory amountArray = new uint256[](1);
@@ -3002,7 +3189,7 @@ contract ConvertTest is TestHelper {
         // Create deposits and track stems
         int96[] memory depositStems = new int96[](numDeposits);
         vm.startPrank(farmers[0]);
-        for (uint i = 0; i < numDeposits; i++) {
+        for (uint256 i = 0; i < numDeposits; i++) {
             depositStems[i] = bs.stemTipForToken(BEAN);
             bs.deposit(BEAN, depositAmount, 0);
             if (i < numDeposits - 1) season.siloSunrise(0);
@@ -3015,7 +3202,7 @@ contract ConvertTest is TestHelper {
 
         uint256[] memory amounts = new uint256[](numDeposits);
         uint256 totalAmount = 0;
-        for (uint i = 0; i < numDeposits; i++) {
+        for (uint256 i = 0; i < numDeposits; i++) {
             amounts[i] = depositAmount;
             totalAmount += depositAmount;
         }
@@ -3038,5 +3225,662 @@ contract ConvertTest is TestHelper {
         vm.prank(farmers[0]);
         vm.expectRevert("Convert: DecreaseBDV only supports updating one deposit.");
         convert.batchConvert(converts);
+    }
+
+    function test_stalkBonusRoundsBdvCapacityUp() public {
+        // Set bonus stalk per BDV to 1e10 and plenty of convert capacity.
+        uint256 bonusPerBdv = 1e10;
+        bs.mockUpdateStalkPerBdvBonus(bonusPerBdv);
+        bs.mockUpdateBonusBdvCapacity(1_000e6);
+        vm.warp(block.timestamp + 1800);
+
+        // Case 1: 0 < grownStalk < bonusPerBdv -> charges 1 raw BDV (instead of 0) and aligns with applyStalkModifiers.
+        (uint256 bdvUsedSmall, uint256 stalkGainedSmall) = ConvertGettersFacet(BEANSTALK)
+            .stalkBonus(100e6, bonusPerBdv - 1);
+        assertEq(stalkGainedSmall, bonusPerBdv - 1);
+        assertEq(bdvUsedSmall, 1, "sub-unit grownStalk must charge 1 raw BDV");
+        assertLe(stalkGainedSmall, bdvUsedSmall * bonusPerBdv);
+
+        // Case 2: non-exact multiple -> rounds up instead of flooring.
+        uint256 grown = bonusPerBdv * 5 + 1;
+        (uint256 bdvUsed, uint256 stalkGained) = ConvertGettersFacet(BEANSTALK).stalkBonus(
+            100e6,
+            grown
+        );
+        assertEq(stalkGained, grown);
+        assertEq(bdvUsed, 6, "non-exact grownStalk must round bdvCapacityUsed up");
+        assertLe(stalkGained, bdvUsed * bonusPerBdv);
+
+        // Case 3: zero grownStalk -> charges 0 BDV.
+        (uint256 bdvUsedZero, uint256 stalkGainedZero) = ConvertGettersFacet(BEANSTALK).stalkBonus(
+            100e6,
+            0
+        );
+        assertEq(bdvUsedZero, 0);
+        assertEq(stalkGainedZero, 0);
+    }
+
+    //////////// REGRESSION TESTS ////////////
+
+    /**
+     * @notice Regression: direct LP -> Bean convert burning > 50% of LP supply must succeed.
+     * The penalty uses the LP supply from before the burn.
+     */
+    function test_largeLpToBeanConvertOverHalfSupplySucceeds() public {
+        // Push the Well deeply below peg (~$0.04) first, then add proportional liquidity for
+        // farmers[0] so farmers[0] holds ~75% of the total LP supply at that same ~$0.04 price.
+        setReserves(well, 1_000_000e6, 40 ether);
+        uint256 farmerLp = addLiquidityToWell(farmers[0], well, 3_000_000e6, 120 ether);
+        vm.startPrank(farmers[0]);
+        IERC20(well).approve(BEANSTALK, type(uint256).max);
+        bs.deposit(well, farmerLp, 0);
+        vm.stopPrank();
+        int96 lpStem = bs.stemTipForToken(well);
+        passGermination();
+        // Sync pump reserves to the post-addLiquidity reserves so capped reserves match live reserves.
+        uint256[] memory liveRes = IWell(well).getReserves();
+        setReserves(well, liveRes[0], liveRes[1]);
+
+        uint256 preBurnSupply = IERC20(well).totalSupply();
+        uint256 fromAmount = (preBurnSupply * 60) / 100;
+        assertLe(fromAmount, farmerLp, "farmer must hold enough LP");
+        assertLe(fromAmount, bs.getMaxAmountIn(well, BEAN), "60% burn must stay below peg");
+        assertGt(fromAmount, preBurnSupply - fromAmount, "fromAmount must exceed remaining supply");
+
+        bytes memory convertData = convertEncoder(
+            LibConvertData.ConvertKind.WELL_LP_TO_BEANS,
+            well,
+            fromAmount,
+            1
+        );
+        int96[] memory stems = new int96[](1);
+        stems[0] = lpStem;
+        uint256[] memory amounts = new uint256[](1);
+        amounts[0] = fromAmount;
+
+        vm.prank(farmers[0]);
+        (, uint256 convertedFrom, uint256 toAmount, , uint256 toBdv) = convert
+            .convertWithStalkSlippage(convertData, stems, amounts, MAX_GROWN_STALK_SLIPPAGE);
+
+        assertEq(convertedFrom, fromAmount, "full 60% LP amount should convert");
+        assertGt(toAmount, 0, "should output Beans");
+        assertGt(toBdv, 0, "should have nonzero output BDV");
+        assertLt(
+            IERC20(well).totalSupply(),
+            fromAmount,
+            "post-burn LP supply is less than fromAmount "
+        );
+    }
+
+    /**
+     * @notice Regression: Pipeline LP -> Bean convert burning > 50% of LP supply must succeed.
+     */
+    function test_largeLpToBeanPipelineConvertOverHalfSupplySucceeds() public {
+        setReserves(well, 1_000_000e6, 40 ether);
+        uint256 farmerLp = addLiquidityToWell(farmers[0], well, 3_000_000e6, 120 ether);
+        vm.startPrank(farmers[0]);
+        IERC20(well).approve(BEANSTALK, type(uint256).max);
+        bs.deposit(well, farmerLp, 0);
+        vm.stopPrank();
+        int96 lpStem = bs.stemTipForToken(well);
+        passGermination();
+        uint256[] memory liveRes = IWell(well).getReserves();
+        setReserves(well, liveRes[0], liveRes[1]);
+
+        uint256 preBurnSupply = IERC20(well).totalSupply();
+        uint256 fromAmount = (preBurnSupply * 60) / 100;
+        assertGt(fromAmount, preBurnSupply - fromAmount, "fromAmount must exceed remaining supply");
+
+        IMockFBeanstalk.AdvancedPipeCall[] memory calls = new IMockFBeanstalk.AdvancedPipeCall[](1);
+        calls[0] = IMockFBeanstalk.AdvancedPipeCall({
+            target: well,
+            callData: abi.encodeWithSelector(
+                IWell.removeLiquidityOneToken.selector,
+                fromAmount,
+                IERC20(BEAN),
+                1,
+                C.PIPELINE,
+                type(uint256).max
+            ),
+            clipboard: abi.encode(uint256(0))
+        });
+
+        int96[] memory stems = new int96[](1);
+        stems[0] = lpStem;
+        uint256[] memory amounts = new uint256[](1);
+        amounts[0] = fromAmount;
+
+        vm.prank(farmers[0]);
+        (, uint256 convertedFrom, uint256 toAmount, , uint256 toBdv) = bs.pipelineConvert(
+            well,
+            stems,
+            amounts,
+            BEAN,
+            calls
+        );
+
+        assertEq(convertedFrom, fromAmount, "full 60% LP amount should pipeline-convert");
+        assertGt(toAmount, 0);
+        assertGt(toBdv, 0);
+        assertLt(IERC20(well).totalSupply(), fromAmount);
+    }
+
+    /**
+     * @notice Regression: splitting down-converts within one block must accumulate
+     * beans added against the unchanged EMA reference instead of reusing the penalty-free allowance.
+     */
+    function test_splitDownConvertsInSameBlockCannotBypassPriceThresholdPenalty() public {
+        bs.setBeanMintedThreshold(1000e6);
+        bs.setBeansMintedAbovePeg(0);
+        bs.setPenaltyRatio(0.5e18); // 50% penalty ratio (avoids minGrownStalk clamp on individual chunks)
+        bs.setConvertDownPenaltyRate(1.45e6);
+
+        // Give farmer a mature, well-aged Bean deposit BEFORE setting deltaB (so germination
+        // sunrises do not disturb our reserves/oracle setup).
+        bean.mint(farmers[0], 5_000e6);
+        vm.prank(farmers[0]);
+        bs.deposit(BEAN, 5_000e6, 0);
+        int96 beanStem = bs.stemTipForToken(BEAN);
+        for (uint256 i; i < 10; ++i) season.siloSunrise(0);
+        bs.mow(farmers[0], BEAN);
+
+        // Put the Well at ~$1.56 (> $1.45 threshold) with large convert capacity (~2000e6) so ONLY
+        // the price-threshold down-convert penalty applies (zero convert-capacity penalty).
+        setDeltaBforWell(int256(2_000e6), well, WETH);
+        updateAllChainlinkOraclesWithPreviousData();
+        updateAllChainlinkOraclesWithPreviousData();
+
+        uint256 noPenaltyCap = bs.getMaxAmountInAtRate(BEAN, well, 1.45e6);
+        uint256 wellCap = bs.getWellConvertCapacity(well);
+        assertGt(noPenaltyCap, 50e6, "need nonzero penalty-free allowance");
+
+        // Each chunk fits comfortably inside noPenaltyCap, while 4 chunks cross well past it
+        // yet remain strictly within wellCap (avoiding any convert-capacity penalty).
+        uint256 chunk = (noPenaltyCap * 35) / 100;
+        uint256 totalAmount = chunk * 4;
+        assertLt(chunk, noPenaltyCap);
+        assertGt(totalAmount, noPenaltyCap);
+        assertLt(totalAmount, wellCap);
+
+        uint256 initialGrown = (bs.grownStalkForDeposit(farmers[0], BEAN, beanStem) * totalAmount) /
+            5_000e6;
+        assertGt(initialGrown, 0);
+
+        // Production MultiFlowPump holds geometric EMA reserves constant across same-block calls.
+        // Freeze MockPump.readInstantaneousReserves for this block to mirror production behavior.
+        {
+            Call[] memory pumps = IWell(well).pumps();
+            uint256[] memory frozenInstantReserves = MockPump(pumps[0].target)
+                .readInstantaneousReserves(well, pumps[0].data);
+            vm.mockCall(
+                pumps[0].target,
+                abi.encodeWithSelector(
+                    MockPump.readInstantaneousReserves.selector,
+                    well,
+                    pumps[0].data
+                ),
+                abi.encode(frozenInstantReserves)
+            );
+        }
+
+        uint256 snapshot = vm.snapshotState();
+
+        // 1) Baseline: single combined down-convert of 4 * chunk.
+        uint256 singleLost;
+        {
+            bytes memory convertData = convertEncoder(
+                LibConvertData.ConvertKind.BEANS_TO_WELL_LP,
+                well,
+                totalAmount,
+                1
+            );
+            int96[] memory stems = new int96[](1);
+            stems[0] = beanStem;
+            uint256[] memory amounts = new uint256[](1);
+            amounts[0] = totalAmount;
+
+            vm.prank(farmers[0]);
+            (int96 toStem, , , , ) = convert.convertWithStalkSlippage(
+                convertData,
+                stems,
+                amounts,
+                MAX_GROWN_STALK_SLIPPAGE
+            );
+            uint256 grownAfter = bs.grownStalkForDeposit(farmers[0], well, toStem);
+            assertLt(grownAfter, initialGrown, "combined convert must incur down penalty");
+            singleLost = initialGrown - grownAfter;
+        }
+
+        // 2) Split into 4 same-block converts via batchConvert, each individually < noPenaltyCap.
+        vm.revertToState(snapshot);
+        uint256 splitLost;
+        {
+            IMockFBeanstalk.ConvertParams[] memory batch = new IMockFBeanstalk.ConvertParams[](4);
+            for (uint256 i; i < 4; ++i) {
+                int96[] memory stems = new int96[](1);
+                stems[0] = beanStem;
+                uint256[] memory amounts = new uint256[](1);
+                amounts[0] = chunk;
+                batch[i] = IMockFBeanstalk.ConvertParams({
+                    convertData: convertEncoder(
+                        LibConvertData.ConvertKind.BEANS_TO_WELL_LP,
+                        well,
+                        chunk,
+                        1
+                    ),
+                    stems: stems,
+                    amounts: amounts,
+                    grownStalkSlippage: MAX_GROWN_STALK_SLIPPAGE
+                });
+            }
+
+            vm.prank(farmers[0]);
+            convert.batchConvert(batch);
+
+            uint256[] memory lpIds = bs.getTokenDepositIdsForAccount(farmers[0], well);
+            uint256 totalGrownAfter;
+            for (uint256 i; i < lpIds.length; ++i) {
+                int96 s = int96(int256(lpIds[i]));
+                totalGrownAfter += bs.grownStalkForDeposit(farmers[0], well, s);
+            }
+            assertLt(
+                totalGrownAfter,
+                initialGrown,
+                "split same-block converts must not bypass down-convert penalty"
+            );
+            splitLost = initialGrown - totalGrownAfter;
+        }
+
+        // Split converts must incur the penalty of the single combined convert. They can also lose what is
+        // missing from the output of the later ones. See {LibConvertPenalty.missingOutput}.
+        assertGe(
+            splitLost,
+            (singleLost * 999) / 1000,
+            "split down-convert penalty must match combined convert penalty"
+        );
+        assertLe(splitLost, (singleLost * 106) / 100, "split converts lost too much");
+
+        // 3) A later block in the same second (Base makes 200 ms blocks) does not reset what earlier
+        //    converts added. Nor does the next second: time does, as the EMA follows.
+        vm.roll(block.number + 1);
+        (, uint256 lostSameSecondNextBlock) = bs.downPenalizedGrownStalk(well, chunk, 10e16, chunk);
+        assertGt(lostSameSecondNextBlock, 0, "reset by a block in the same second");
+        vm.roll(block.number + 1);
+        vm.warp(block.timestamp + 2);
+        (, uint256 lostNextBlock) = bs.downPenalizedGrownStalk(well, chunk, 10e16, chunk);
+        assertGt(lostNextBlock, 0, "reset by a new block");
+        vm.warp(block.timestamp + 1 hours);
+        (, uint256 lostLater) = bs.downPenalizedGrownStalk(well, chunk, 10e16, chunk);
+        assertEq(lostLater, 0, "did not fade");
+        vm.clearMockedCalls();
+    }
+
+    /**
+     * @notice Regression: per-Well convert capacity penalty must charge only the incremental
+     * overage of the current conversion, not recharge previously penalized excess in the same block.
+     */
+    function test_perWellCapacityPenaltyDoesNotRechargePriorExcess() public {
+        // Give farmer mature Beans first so passGermination sunrises do not alter reserves/block.
+        bean.mint(farmers[0], 500e6);
+        vm.prank(farmers[0]);
+        bs.deposit(BEAN, 500e6, 0);
+        int96 beanStem = bs.stemTipForToken(BEAN);
+        passGermination();
+        growStalk();
+
+        // Set BEAN_ETH_WELL capped deltaB to +200e6 and BEAN_WSTETH_WELL capped deltaB to +5_000e6
+        // so overall convert capacity (~5_200e6) far exceeds BEAN_ETH_WELL's per-well capacity (~200e6).
+        setDeltaBforWell(int256(200e6), well, WETH);
+        setDeltaBforWell(int256(5_000e6), BEAN_WSTETH_WELL, WSTETH);
+
+        uint256 wellCap = bs.getWellConvertCapacity(well);
+        uint256 overallCap = bs.getOverallConvertCapacity();
+        assertGt(wellCap, 150e6);
+        assertLt(wellCap, 250e6);
+        assertGt(overallCap, 4_000e6);
+
+        // Push BEAN_ETH_WELL spot deltaB above its capped deltaB while freezing pump capped
+        // reserves (as MultiFlowPump does within a block) so a first penalized convert records
+        // wellConvertCapacityUsed[well] > wellCap.
+        uint256[] memory cappedReserves = IWell(well).getReserves();
+        uint256 targetSpotBeans = cappedReserves[0] - 800e6;
+        vm.prank(well);
+        bean.burn(800e6);
+        IWell(well).sync(address(this), 0);
+        assertEq(IWell(well).getReserves()[0], targetSpotBeans);
+        Call[] memory pumps = IWell(well).pumps();
+        vm.mockCall(
+            pumps[0].target,
+            abi.encodeWithSelector(MockPump.readCappedReserves.selector, well, pumps[0].data),
+            abi.encode(cappedReserves)
+        );
+
+        // Execute a 500e6 convert to exceed BEAN_ETH_WELL's ~200e6 capacity in this block.
+        bytes memory convertData = convertEncoder(
+            LibConvertData.ConvertKind.BEANS_TO_WELL_LP,
+            well,
+            500e6,
+            1
+        );
+        int96[] memory stems = new int96[](1);
+        stems[0] = beanStem;
+        uint256[] memory amounts = new uint256[](1);
+        amounts[0] = 500e6;
+
+        vm.prank(farmers[0]);
+        convert.convertWithStalkSlippage(convertData, stems, amounts, MAX_GROWN_STALK_SLIPPAGE);
+
+        // Confirm BEAN_ETH_WELL per-well capacity is used up, while overall capacity still has headroom.
+        assertEq(bs.getWellConvertCapacity(well), 0);
+        assertGt(bs.getOverallConvertCapacity(), 3_500e6, "overall capacity should have headroom");
+
+        // Now evaluate another convert in the same block.
+        IMockFBeanstalk.DeltaBStorage memory dbs;
+        dbs.cappedOverallDeltaB = int256(overallCap);
+
+        (uint256 stalkPenaltyBdv, , , uint256 outputCapDelta) = bs.calculateStalkPenalty(
+            dbs,
+            100e6,
+            overallCap,
+            BEAN,
+            well,
+            100e6
+        );
+
+        // Otherwise the prior excess (>100e6) was counted again.
+        assertEq(outputCapDelta, 0, "no capacity of the Well is left to use");
+        // The whole move is over the capacity of the Well, so all BDV loses its Grown Stalk.
+        assertEq(stalkPenaltyBdv, 100e6, "all of it is over the capacity");
+        vm.clearMockedCalls();
+    }
+
+    /**
+     * @notice Regression: a Pipeline BEAN -> WELL convert counts toward the Convert Down Penalty of
+     * later converts in the block, with what it converted.
+     * @dev It counts in full if its Beans were spent outside of the Well as well. Otherwise, one farmer can
+     * convert in many small pieces that each bring their LP from elsewhere, and none is ever over the rate.
+     * It makes no difference to a later convert whether an earlier one did so: an ordinary convert of the
+     * same size counts the same.
+     */
+    function test_L81_pipelineConvertWellBeanDeltaAttributionMixedWithDirectConvert() public {
+        bs.setBeanMintedThreshold(1000e6);
+        bs.setBeansMintedAbovePeg(0);
+        bs.setPenaltyRatio(0.5e18);
+        bs.setConvertDownPenaltyRate(1.35e6);
+
+        // Give two farmers mature, aged Bean deposits.
+        address farmer1 = farmers[0];
+        address farmer2 = users[2];
+        bean.mint(farmer1, 5_000e6);
+        bean.mint(farmer2, 5_000e6);
+        vm.prank(farmer1);
+        bs.deposit(BEAN, 5_000e6, 0);
+        vm.startPrank(farmer2);
+        bean.approve(BEANSTALK, type(uint256).max);
+        bs.deposit(BEAN, 5_000e6, 0);
+        vm.stopPrank();
+        int96 beanStem = bs.stemTipForToken(BEAN);
+        for (uint256 i; i < 10; ++i) season.siloSunrise(0);
+        bs.mow(farmer1, BEAN);
+        bs.mow(farmer2, BEAN);
+
+        // Pre-mint LP tokens held by an external OTC swap desk BEFORE setting deltaB / freezing pump,
+        // so swapping Beans for LP at the desk never modifies the destination Well's reserves.
+        uint256 deskLp = addLiquidityToWell(address(this), well, 2_000e6, 2 ether);
+        MockBeanToLpDesk desk = new MockBeanToLpDesk(BEAN, well);
+        IERC20(well).transfer(address(desk), deskLp);
+
+        // Put the Well above the $1.35 threshold with ample convert capacity so ONLY the
+        // price-threshold down-convert penalty is exercised.
+        setDeltaBforWell(int256(2_000e6), well, WETH);
+        updateAllChainlinkOraclesWithPreviousData();
+        updateAllChainlinkOraclesWithPreviousData();
+
+        uint256 noPenaltyCap = bs.getMaxAmountInAtRate(BEAN, well, 1.35e6);
+        uint256 wellCap = bs.getWellConvertCapacity(well);
+        assertGt(noPenaltyCap, 50e6, "need positive penalty-free allowance");
+
+        uint256 directAmt = (noPenaltyCap * 80) / 100;
+        uint256 pipeChunk = (noPenaltyCap * 60) / 100;
+        assertLt(directAmt, noPenaltyCap);
+        assertLt(pipeChunk, noPenaltyCap);
+        assertGt(pipeChunk + directAmt, noPenaltyCap);
+        assertLt(pipeChunk + directAmt, wellCap);
+
+        // Freeze pump instantaneous reserves for the block (matching MultiFlowPump).
+        {
+            Call[] memory pumps = IWell(well).pumps();
+            uint256[] memory frozenInstantReserves = MockPump(pumps[0].target)
+                .readInstantaneousReserves(well, pumps[0].data);
+            vm.mockCall(
+                pumps[0].target,
+                abi.encodeWithSelector(
+                    MockPump.readInstantaneousReserves.selector,
+                    well,
+                    pumps[0].data
+                ),
+                abi.encode(frozenInstantReserves)
+            );
+        }
+
+        uint256 snapshot = vm.snapshotState();
+
+        // Part A: Pipeline route spends Beans at an external desk (0 Beans added to destination Well).
+        // farmer1 is charged on their own input, and farmer2's subsequent same-block direct convert
+        // is over the rate.
+        _assertDeskPipelineChargesLaterDirect(
+            desk,
+            deskLp,
+            beanStem,
+            noPenaltyCap,
+            directAmt,
+            farmer2
+        );
+
+        // Part B: Pipeline route that ACTUALLY adds Beans to destination Well accumulates into
+        // beansAddedInBlock, so farmer2's same-block direct convert crossing noPenaltyCap IS penalized.
+        vm.revertToState(snapshot);
+        _assertWellPipelineThenDirectPenalized(beanStem, pipeChunk, directAmt, farmer2);
+
+        vm.clearMockedCalls();
+    }
+
+    function _assertDeskPipelineChargesLaterDirect(
+        MockBeanToLpDesk desk,
+        uint256 deskLp,
+        int96 beanStem,
+        uint256 noPenaltyCap,
+        uint256 directAmt,
+        address farmer2
+    ) private {
+        bytes32 penaltySig = keccak256("ConvertDownPenalty(address,uint256,uint256)");
+        {
+            uint256 reserveBefore = IWell(well).getReserves()[0];
+            uint256 deskBeanIn = noPenaltyCap + 100e6;
+            uint256 lpToDeliver = IWell(well).getAddLiquidityOut(_beanOnlyAmounts(deskBeanIn));
+            assertLe(lpToDeliver, deskLp);
+
+            IMockFBeanstalk.AdvancedPipeCall[]
+                memory calls = new IMockFBeanstalk.AdvancedPipeCall[](2);
+            calls[0] = IMockFBeanstalk.AdvancedPipeCall({
+                target: BEAN,
+                callData: abi.encodeWithSelector(
+                    IERC20.approve.selector,
+                    address(desk),
+                    deskBeanIn
+                ),
+                clipboard: abi.encode(uint256(0))
+            });
+            calls[1] = IMockFBeanstalk.AdvancedPipeCall({
+                target: address(desk),
+                callData: abi.encodeWithSelector(
+                    MockBeanToLpDesk.swapBeanForLp.selector,
+                    deskBeanIn,
+                    lpToDeliver
+                ),
+                clipboard: abi.encode(uint256(0))
+            });
+
+            int96[] memory stems0 = new int96[](1);
+            stems0[0] = beanStem;
+            uint256[] memory amounts0 = new uint256[](1);
+            amounts0[0] = deskBeanIn;
+
+            vm.recordLogs();
+            vm.prank(farmers[0]);
+            bs.pipelineConvert(BEAN, stems0, amounts0, well, calls);
+
+            assertEq(
+                IWell(well).getReserves()[0],
+                reserveBefore,
+                "external desk route must not increase Well Bean reserve"
+            );
+            // The converter pays for what they converted, wherever the LP came from: a trade inside
+            // the pipe calls can hide what the convert adds to the Well.
+            assertEq(
+                _countEventSig(vm.getRecordedLogs(), penaltySig),
+                1,
+                "non-Well pipeline route must be charged on its own input"
+            );
+        }
+
+        // Same-block direct convert by farmer2: all of it is over the rate.
+        vm.recordLogs();
+        (int96 f1ToStem, uint256 f1InitialGrown, uint256 f1ToBdv) = _directDownConvertFarmer(
+            farmer2,
+            beanStem,
+            directAmt
+        );
+        assertEq(_countEventSig(vm.getRecordedLogs(), penaltySig), 1, "later direct convert");
+        assertApproxEqAbs(
+            bs.grownStalkForDeposit(farmer2, well, f1ToStem),
+            f1InitialGrown / 2,
+            f1ToBdv,
+            "later direct convert must lose the penalty ratio"
+        );
+    }
+
+    function _assertWellPipelineThenDirectPenalized(
+        int96 beanStem,
+        uint256 pipeChunk,
+        uint256 directAmt,
+        address farmer2
+    ) private {
+        bytes32 penaltySig = keccak256("ConvertDownPenalty(address,uint256,uint256)");
+        {
+            uint256 reserveBefore = IWell(well).getReserves()[0];
+            uint256[] memory addAmts = _beanOnlyAmounts(pipeChunk);
+
+            IMockFBeanstalk.AdvancedPipeCall[]
+                memory calls = new IMockFBeanstalk.AdvancedPipeCall[](2);
+            calls[0] = IMockFBeanstalk.AdvancedPipeCall({
+                target: BEAN,
+                callData: abi.encodeWithSelector(IERC20.approve.selector, well, pipeChunk),
+                clipboard: abi.encode(uint256(0))
+            });
+            calls[1] = IMockFBeanstalk.AdvancedPipeCall({
+                target: well,
+                callData: abi.encodeWithSelector(
+                    IWell.addLiquidity.selector,
+                    addAmts,
+                    1,
+                    C.PIPELINE,
+                    type(uint256).max
+                ),
+                clipboard: abi.encode(uint256(0))
+            });
+
+            int96[] memory stems0 = new int96[](1);
+            stems0[0] = beanStem;
+            uint256[] memory amounts0 = new uint256[](1);
+            amounts0[0] = pipeChunk;
+
+            vm.prank(farmers[0]);
+            bs.pipelineConvert(BEAN, stems0, amounts0, well, calls);
+            uint256 reserveDelta = IWell(well).getReserves()[0] - reserveBefore;
+            assertGt(
+                reserveDelta,
+                (pipeChunk * 99) / 100,
+                "Well-adding pipeline route must increase Well Bean reserve"
+            );
+            assertLe(reserveDelta, pipeChunk, "reserve delta bounded by added Beans");
+        }
+
+        // Same-block direct convert by farmer2 pushes cumulative Well additions past noPenaltyCap.
+        vm.recordLogs();
+        (int96 f1ToStem, uint256 f1InitialGrown, ) = _directDownConvertFarmer(
+            farmer2,
+            beanStem,
+            directAmt
+        );
+        assertEq(
+            _countEventSig(vm.getRecordedLogs(), penaltySig),
+            1,
+            "later direct convert must emit ConvertDownPenalty when prior pipeline convert added Beans to Well"
+        );
+        assertLt(
+            bs.grownStalkForDeposit(farmer2, well, f1ToStem),
+            f1InitialGrown,
+            "later direct convert must be penalized when prior pipeline convert added Beans to Well"
+        );
+    }
+
+    function _directDownConvertFarmer(
+        address farmer,
+        int96 beanStem,
+        uint256 directAmt
+    ) private returns (int96 f1ToStem, uint256 f1InitialGrown, uint256 f1ToBdv) {
+        f1InitialGrown = (bs.grownStalkForDeposit(farmer, BEAN, beanStem) * directAmt) / 5_000e6;
+        bytes memory convertData = convertEncoder(
+            LibConvertData.ConvertKind.BEANS_TO_WELL_LP,
+            well,
+            directAmt,
+            1
+        );
+        int96[] memory stems1 = new int96[](1);
+        stems1[0] = beanStem;
+        uint256[] memory amounts1 = new uint256[](1);
+        amounts1[0] = directAmt;
+
+        vm.prank(farmer);
+        (f1ToStem, , , , f1ToBdv) = convert.convertWithStalkSlippage(
+            convertData,
+            stems1,
+            amounts1,
+            MAX_GROWN_STALK_SLIPPAGE
+        );
+    }
+
+    function _countEventSig(
+        Vm.Log[] memory logs,
+        bytes32 sig
+    ) private pure returns (uint256 count) {
+        for (uint256 i; i < logs.length; ++i) {
+            if (logs[i].topics.length > 0 && logs[i].topics[0] == sig) {
+                ++count;
+            }
+        }
+    }
+
+    function _beanOnlyAmounts(uint256 beanAmt) private pure returns (uint256[] memory amounts) {
+        amounts = new uint256[](2);
+        amounts[0] = beanAmt;
+        amounts[1] = 0;
+    }
+}
+
+/// @dev OTC Bean-for-LP swap desk used by a test to return Well LP without touching Well reserves.
+contract MockBeanToLpDesk {
+    IERC20 public immutable bean;
+    IERC20 public immutable lp;
+
+    constructor(address _bean, address _lp) {
+        bean = IERC20(_bean);
+        lp = IERC20(_lp);
+    }
+
+    function swapBeanForLp(uint256 beanIn, uint256 lpOut) external {
+        bean.transferFrom(msg.sender, address(this), beanIn);
+        lp.transfer(msg.sender, lpOut);
     }
 }

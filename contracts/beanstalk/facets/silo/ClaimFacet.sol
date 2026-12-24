@@ -15,6 +15,7 @@ import {LibTransfer} from "contracts/libraries/Token/LibTransfer.sol";
 import {LibTokenSilo} from "contracts/libraries/Silo/LibTokenSilo.sol";
 import {LibRedundantMath256} from "contracts/libraries/Math/LibRedundantMath256.sol";
 import {LibWhitelistedTokens} from "contracts/libraries/Silo/LibWhitelistedTokens.sol";
+import {WhitelistStatus} from "contracts/beanstalk/storage/System.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {LibGerminate} from "contracts/libraries/Silo/LibGerminate.sol";
 
@@ -90,7 +91,7 @@ contract ClaimFacet is Invariable, ReentrancyGuard {
         nonReentrant
         returns (ClaimPlentyData[] memory allPlenty)
     {
-        address[] memory tokens = LibWhitelistedTokens.getWhitelistedWellLpTokens();
+        address[] memory tokens = LibWhitelistedTokens.getSoppableWellLpTokens();
         allPlenty = new ClaimPlentyData[](tokens.length);
         for (uint i; i < tokens.length; i++) {
             (uint256 plenty, IERC20 sopToken) = _claimPlenty(LibTractor._user(), tokens[i], toMode);
@@ -151,10 +152,8 @@ contract ClaimFacet is Invariable, ReentrancyGuard {
     function mowAll(
         address account
     ) public payable fundsSafu noNetFlow noSupplyChange nonReentrant {
-        address[] memory tokens = LibWhitelistedTokens.getWhitelistedTokens();
-        for (uint256 i; i < tokens.length; ++i) {
-            LibSilo._mow(account, tokens[i]);
-        }
+        WhitelistStatus[] memory statuses = LibWhitelistedTokens.getWhitelistedStatuses();
+        _mowAll(account, statuses);
     }
 
     //function to mow multiple tokens for multiple accounts.
@@ -173,11 +172,23 @@ contract ClaimFacet is Invariable, ReentrancyGuard {
     function mowAllMultipleAccounts(
         address[] calldata accounts
     ) external payable fundsSafu noNetFlow noSupplyChange nonReentrant {
-        address[] memory tokens = LibWhitelistedTokens.getWhitelistedTokens();
+        WhitelistStatus[] memory statuses = LibWhitelistedTokens.getWhitelistedStatuses();
         for (uint256 i; i < accounts.length; ++i) {
-            for (uint256 j; j < tokens.length; ++j) {
-                LibSilo._mow(accounts[i], tokens[j]);
+            _mowAll(accounts[i], statuses);
+        }
+    }
+
+    function _mowAll(address account, WhitelistStatus[] memory statuses) private {
+        bool mowed;
+        for (uint256 i; i < statuses.length; ++i) {
+            address token = statuses[i].token;
+            if (statuses[i].isWhitelisted || s.accts[account].mowStatuses[token].bdv > 0) {
+                LibSilo._mow(account, token);
+                mowed = true;
             }
+        }
+        if (!mowed && statuses.length > 0) {
+            LibSilo._mow(account, statuses[0].token);
         }
     }
 
@@ -225,7 +236,7 @@ contract ClaimFacet is Invariable, ReentrancyGuard {
         uint256 accountStalk = s.accts[account].stalk;
 
         // Calculate balance of Earned Beans.
-        beans = LibSilo._balanceOfEarnedBeans(accountStalk, s.accts[account].roots);
+        beans = LibSilo._balanceOfEarnedBeans(accountStalk, LibSilo.effectiveAccountRoots(account));
 
         // Earned Bean deposits do not germinate.
         // In order for a deposit to not be germinating,

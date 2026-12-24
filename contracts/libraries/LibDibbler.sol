@@ -274,7 +274,7 @@ library LibDibbler {
             if (thisSowTime == type(uint32).max) {
                 // if this is the first time in the season soil mostly sold out,
                 // set thisSowTime and emit event.
-                if (soil >= soilSoldOutThreshold) {
+                if (soil > soilSoldOutThreshold) {
                     s.sys.weather.thisSowTime = SOIL_ALMOST_SOLD_OUT_TIME;
                     emit SoilMostlySoldOut(block.timestamp.sub(s.sys.season.timestamp));
                     return;

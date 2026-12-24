@@ -3,7 +3,8 @@
 pragma solidity ^0.8.20;
 
 import {Decimal} from "contracts/libraries/Decimal.sol";
-import {LibWhitelistedTokens, C} from "contracts/libraries/Silo/LibWhitelistedTokens.sol";
+import {C} from "contracts/C.sol";
+import {LibWhitelistedTokens} from "contracts/libraries/Silo/LibWhitelistedTokens.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {LibRedundantMath32} from "contracts/libraries/Math/LibRedundantMath32.sol";
 import {LibWell, IERC20Decimals} from "contracts/libraries/Well/LibWell.sol";

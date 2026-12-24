@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 pragma solidity ^0.8.20;
+import {LibGaugeAccess} from "./LibGaugeAccess.sol";
 import {Gauge, GaugeId} from "contracts/beanstalk/storage/System.sol";
 import {LibAppStorage} from "contracts/libraries/LibAppStorage.sol";
 import {AppStorage} from "contracts/beanstalk/storage/AppStorage.sol";
@@ -188,7 +189,7 @@ library LibGaugeHelpers {
 
         // if the gauge is stateful, call the stateful gauge result.
         if (s.sys.gaugeData.stateful[gaugeId]) {
-            (gs.value, gs.data) = getStatefulGaugeResult(gs, systemData);
+            (gs.value, gs.data) = LibGaugeAccess.getStatefulGaugeResult(gs, systemData);
         } else {
             (gs.value, gs.data) = getStatelessGaugeResult(gs, systemData);
         }
@@ -208,19 +209,6 @@ library LibGaugeHelpers {
     ) internal view returns (bytes memory, bytes memory) {
         if (g.selector == bytes4(0)) return (g.value, g.data);
         (bool success, bytes memory returnData) = g.target.staticcall(getCallData(g, systemData));
-        return getCallResult(g, success, returnData);
-    }
-
-    /**
-     * @notice Calls a Stateful Gauge.
-     * @dev Returns the original value and data of the Gauge if the call fails.
-     */
-    function getStatefulGaugeResult(
-        Gauge memory g,
-        bytes memory systemData
-    ) internal returns (bytes memory, bytes memory) {
-        if (g.selector == bytes4(0)) return (g.value, g.data);
-        (bool success, bytes memory returnData) = g.target.call(getCallData(g, systemData));
         return getCallResult(g, success, returnData);
     }
 
