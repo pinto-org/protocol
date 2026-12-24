@@ -17,11 +17,9 @@ import {LibRedundantMath128} from "../Math/LibRedundantMath128.sol";
 import {LibRedundantMath32} from "../Math/LibRedundantMath32.sol";
 import {LibRedundantMathSigned96} from "../Math/LibRedundantMathSigned96.sol";
 import {LibGerminate} from "./LibGerminate.sol";
-import {LibWhitelistedTokens} from "./LibWhitelistedTokens.sol";
 import {LibTractor} from "../LibTractor.sol";
-import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
-import {IWell} from "contracts/interfaces/basin/IWell.sol";
 import {LibFlood} from "contracts/libraries/Silo/LibFlood.sol";
+import {LibWhitelistedTokens} from "contracts/libraries/Silo/LibWhitelistedTokens.sol";
 
 /**
  * @title LibSilo
@@ -48,7 +46,119 @@ library LibSilo {
     using LibRedundantMath32 for uint32;
     using SafeCast for uint256;
 
-    uint128 internal constant PRECISION = 1e6;
+    bytes32 private constant ROOTS_EPOCH_STORAGE_SLOT =
+        bytes32(uint256(keccak256("pinto.silo.rootsEpoch.storage.v1")) - 1);
+
+    struct RootsEpochStorage {
+        uint256 currentEpoch;
+        mapping(address => uint256) accountEpoch;
+        mapping(uint256 => uint32) resetRainStart;
+        mapping(uint256 => mapping(address => uint256)) resetPlentyPerRoot;
+    }
+
+    function _rootsEpochStorage() private pure returns (RootsEpochStorage storage rs) {
+        bytes32 slot = ROOTS_EPOCH_STORAGE_SLOT;
+        assembly {
+            rs.slot := slot
+        }
+    }
+
+    /**
+     * @notice Returns `account`'s active Roots in the current Roots epoch.
+     * @dev Stale residual Roots left from before an empty-Silo reset (`accountEpoch < currentEpoch`)
+     * evaluate to 0 without iterating over accounts.
+     */
+    function effectiveAccountRoots(address account) internal view returns (uint256) {
+        AppStorage storage s = LibAppStorage.diamondStorage();
+        RootsEpochStorage storage rs = _rootsEpochStorage();
+        if (rs.accountEpoch[account] < rs.currentEpoch) {
+            return 0;
+        }
+        return s.accts[account].roots;
+    }
+
+    /**
+     * @notice Returns `account`'s active Rain Roots in the current Roots epoch.
+     * @dev Stale pre-reset Rain Roots (`accountEpoch < currentEpoch`) evaluate to 0.
+     */
+    function effectiveAccountRainRoots(address account) internal view returns (uint256) {
+        AppStorage storage s = LibAppStorage.diamondStorage();
+        RootsEpochStorage storage rs = _rootsEpochStorage();
+        if (rs.accountEpoch[account] < rs.currentEpoch) {
+            return 0;
+        }
+        return s.accts[account].sop.rainRoots;
+    }
+
+    /**
+     * @notice Returns the Plenty-per-Root accumulator ceiling for `account`'s stored `lastRain`.
+     * @dev If `account` is stale (`accountEpoch < currentEpoch`) and its retired epoch experienced
+     * an empty-Silo reset during `lastRain`, returns the snapshot recorded at that reset so later
+     * Floods in the same Rain cannot credit invalidated Rain Roots.
+     */
+    function effectiveLastRainPlentyPerRoot(
+        address account,
+        uint32 lastRain,
+        address well
+    ) internal view returns (uint256) {
+        AppStorage storage s = LibAppStorage.diamondStorage();
+        RootsEpochStorage storage rs = _rootsEpochStorage();
+        uint256 accountEpoch = rs.accountEpoch[account];
+        if (accountEpoch < rs.currentEpoch && rs.resetRainStart[accountEpoch] == lastRain) {
+            return rs.resetPlentyPerRoot[accountEpoch][well];
+        }
+        return s.sys.sop.sops[lastRain][well];
+    }
+
+    /**
+     * @notice Syncs `account`'s stored Roots and Rain Roots to the current Roots epoch before
+     * mutating them.
+     * @dev If `accountEpoch[account] < currentEpoch`, settles any unmaterialized historical Plenty
+     * accrued to stale `sop.rainRoots`, clears stale residual Roots/Rain Roots/lastRain, and
+     * updates `accountEpoch[account]` to `currentEpoch`.
+     */
+    function syncAccountRoots(address account) internal returns (uint256) {
+        AppStorage storage s = LibAppStorage.diamondStorage();
+        RootsEpochStorage storage rs = _rootsEpochStorage();
+        uint256 epoch = rs.currentEpoch;
+        if (rs.accountEpoch[account] < epoch) {
+            LibFlood.settleStaleRainPlenty(account);
+            s.accts[account].roots = 0;
+            s.accts[account].sop.rainRoots = 0;
+            s.accts[account].lastRain = 0;
+            rs.accountEpoch[account] = epoch;
+            return 0;
+        }
+        return s.accts[account].roots;
+    }
+
+    /**
+     * @notice Clears global residual Roots (and Rain Roots) and advances the Roots epoch whenever
+     * the Silo has zero active Stalk (`s.sys.silo.stalk == 0`) with leftover `s.sys.silo.roots > 0`.
+     * @dev Handles both fresh empty-Silo resets (when the last active Stalk is burned) and legacy
+     * upgrade states where an already-empty Silo had orphan global/account Roots before any
+     * shipment, germination, Rain snapshot, or Stalk mint occurs.
+     */
+    function resetEmptySiloRootsIfNeeded() internal {
+        AppStorage storage s = LibAppStorage.diamondStorage();
+        if (s.sys.silo.stalk == 0 && s.sys.silo.roots > 0) {
+            RootsEpochStorage storage rs = _rootsEpochStorage();
+            uint256 retiredEpoch = rs.currentEpoch;
+            if (s.sys.season.raining && s.sys.season.rainStart > 0) {
+                uint32 rainStart = s.sys.season.rainStart;
+                rs.resetRainStart[retiredEpoch] = rainStart;
+                address[] memory wells = LibWhitelistedTokens.getSoppableWellLpTokens();
+                for (uint256 i; i < wells.length; i++) {
+                    address well = wells[i];
+                    rs.resetPlentyPerRoot[retiredEpoch][well] = s.sys.sop.sops[rainStart][well];
+                }
+            }
+            s.sys.silo.roots = 0;
+            s.sys.rain.roots = 0;
+            rs.currentEpoch = retiredEpoch + 1;
+        }
+    }
+
     //////////////////////// EVENTS ////////////////////////
 
     /**
@@ -148,15 +258,18 @@ library LibSilo {
      *
      * @param account the address to mint Stalk and Roots to
      * @param stalk the amount of stalk to mint
+     * @return roots the amount of Roots minted
      *
      * @dev Stalk that is not germinating are `active`, meaning that they
      * are eligible for bean mints. To mint germinating stalk, use
      * `mintGerminatingStalk`.
      */
-    function mintActiveStalk(address account, uint256 stalk) internal {
+    function mintActiveStalk(address account, uint256 stalk) public returns (uint256 roots) {
         AppStorage storage s = LibAppStorage.diamondStorage();
-        uint256 roots;
-        if (s.sys.silo.roots == 0) {
+        resetEmptySiloRootsIfNeeded();
+        uint256 accountRoots = syncAccountRoots(account);
+        // Guard against an empty-Silo residual Root; see `LibGerminate.endTotalGermination`.
+        if (s.sys.silo.roots == 0 || s.sys.silo.stalk == 0) {
             roots = uint256(stalk.mul(C.getRootsBase()));
         } else {
             // germinating assets should be considered
@@ -170,7 +283,7 @@ library LibSilo {
 
         // increment user and total roots
         s.sys.silo.roots = s.sys.silo.roots.add(roots);
-        s.accts[account].roots = s.accts[account].roots.add(roots);
+        s.accts[account].roots = accountRoots.add(roots);
 
         emit StalkBalanceChanged(account, int256(stalk), int256(roots));
     }
@@ -184,12 +297,20 @@ library LibSilo {
      * @dev Rain roots are minted at the start of a rain season and
      * after redepositing during a convert operation.
      */
-    function mintRainRoots(address account, uint256 rainRoots) internal {
+    function mintRainRoots(address account, uint256 rainRoots) public {
         AppStorage storage s = LibAppStorage.diamondStorage();
+        if (rainRoots == 0) return;
+        syncAccountRoots(account);
         // increase user rain roots
         s.accts[account].sop.rainRoots = s.accts[account].sop.rainRoots + rainRoots;
         // increase system rain roots
         s.sys.rain.roots = s.sys.rain.roots + rainRoots;
+        // If a Convert temporarily emptied the Silo with residual Roots during Rain,
+        // `syncAccountRoots` cleared `lastRain` on epoch advance; restore the active Rain
+        // checkpoint so subsequent Floods in the same Rain credit Plenty to these Rain Roots.
+        if (s.sys.season.raining && s.accts[account].lastRain == 0) {
+            s.accts[account].lastRain = s.sys.season.rainStart;
+        }
     }
 
     /**
@@ -201,7 +322,7 @@ library LibSilo {
      * stalk, it should use the stalk and roots of the system once the stalk is fully germinated,
      * rather than at the time of minting.
      */
-    function mintGerminatingStalk(address account, uint128 stalk, GerminationSide side) internal {
+    function mintGerminatingStalk(address account, uint128 stalk, GerminationSide side) public {
         AppStorage storage s = LibAppStorage.diamondStorage();
 
         s.accts[account].germinatingStalk[side] += stalk;
@@ -232,13 +353,15 @@ library LibSilo {
     function burnActiveStalk(
         address account,
         uint256 stalk
-    ) internal returns (uint256 roots, uint256 deltaRainRoots) {
+    ) public returns (uint256 roots, uint256 deltaRainRoots) {
         AppStorage storage s = LibAppStorage.diamondStorage();
         if (stalk == 0) return (0, 0);
 
+        uint256 accountRoots = syncAccountRoots(account);
+
         // Calculate the amount of Roots for the given amount of Stalk.
         roots = s.sys.silo.roots.mul(stalk).div(s.sys.silo.stalk);
-        if (roots > s.accts[account].roots) roots = s.accts[account].roots;
+        if (roots > accountRoots) roots = accountRoots;
 
         // Decrease supply of Stalk; Remove Stalk from the balance of `account`
         s.sys.silo.stalk = s.sys.silo.stalk.sub(stalk);
@@ -246,20 +369,25 @@ library LibSilo {
 
         // Decrease supply of Roots; Remove Roots from the balance of `account`
         s.sys.silo.roots = s.sys.silo.roots.sub(roots);
-        s.accts[account].roots = s.accts[account].roots.sub(roots);
+        uint256 remainingAccountRoots = accountRoots.sub(roots);
+        s.accts[account].roots = remainingAccountRoots;
 
         // If it is Raining and the account now has less roots than the
         // account's current rain roots, set the account's rain roots
         // to the account's current roots and subtract the difference
         // from Beanstalk's total rain roots.
-        if (s.accts[account].sop.rainRoots > s.accts[account].roots) {
-            uint256 deltaRoots = s.accts[account].sop.rainRoots.sub(s.accts[account].roots);
-            s.accts[account].sop.rainRoots = s.accts[account].roots;
+        if (s.accts[account].sop.rainRoots > remainingAccountRoots) {
+            uint256 deltaRoots = s.accts[account].sop.rainRoots.sub(remainingAccountRoots);
+            s.accts[account].sop.rainRoots = remainingAccountRoots;
             // decrease system rain roots
             s.sys.rain.roots = s.sys.rain.roots.sub(deltaRoots);
             // set the return value to the rain roots that were burned.
             deltaRainRoots = deltaRoots;
         }
+
+        // If all active Stalk has been burned, clear any residual rounding Roots from total supply
+        // and advance the Roots epoch so any stale account Roots are invalidated without iteration.
+        resetEmptySiloRootsIfNeeded();
 
         // emit event.
         emit StalkBalanceChanged(account, -int256(stalk), -int256(roots));
@@ -299,8 +427,12 @@ library LibSilo {
      * and Roots of `recipient` by the same amount.
      *
      */
-    function transferStalk(address sender, address recipient, uint256 stalk) internal {
+    function transferStalk(address sender, address recipient, uint256 stalk) public {
+        if (stalk == 0) return;
+
         AppStorage storage s = LibAppStorage.diamondStorage();
+        syncAccountRoots(sender);
+        syncAccountRoots(recipient);
         uint256 roots;
         // calc roots to send based on sender roots
         roots = stalk == s.accts[sender].stalk
@@ -317,6 +449,20 @@ library LibSilo {
         if (s.accts[sender].sop.rainRoots > s.accts[sender].roots) {
             uint256 deltaRoots = s.accts[sender].sop.rainRoots.sub(s.accts[sender].roots);
             s.accts[sender].sop.rainRoots = s.accts[sender].roots;
+
+            uint32 rainStart = s.sys.season.rainStart;
+            if (s.sys.season.raining && s.accts[recipient].lastRain != rainStart) {
+                // Both accounts have mowed. Start the recipient at the current Flood index.
+                s.accts[recipient].lastRain = rainStart;
+                s.accts[recipient].lastSop = rainStart;
+                address[] memory wells = LibWhitelistedTokens.getSoppableWellLpTokens();
+                for (uint256 i; i < wells.length; ++i) {
+                    s.accts[recipient].sop.perWellPlenty[wells[i]].plentyPerRoot = s.sys.sop.sops[
+                        rainStart
+                    ][wells[i]];
+                }
+            }
+
             s.accts[recipient].sop.rainRoots = s.accts[recipient].sop.rainRoots.add(deltaRoots);
         }
 
@@ -413,16 +559,6 @@ library LibSilo {
 
         uint32 currentSeason = s.sys.season.current;
 
-        // End account germination.
-        uint256 firstGerminatingRoots;
-        if (lastUpdate < currentSeason) {
-            firstGerminatingRoots = LibGerminate.endAccountGermination(
-                account,
-                lastUpdate,
-                currentSeason
-            );
-        }
-
         // sop data only needs to be updated once per season,
         // if it started raining and it's still raining, or there was a sop
 
@@ -432,7 +568,12 @@ library LibSilo {
         ) {
             // Increments `plenty` for `account` if a Flood has occured.
             // Saves Rain Roots for `account` if it is Raining.
-            LibFlood.handleRainAndSops(account, lastUpdate, firstGerminatingRoots);
+            LibFlood.handleRainAndSops(account, lastUpdate);
+        }
+
+        // Keep the cohorts separate until their historical Rain eligibility has been checked.
+        if (lastUpdate < currentSeason) {
+            LibGerminate.endAccountGermination(account, lastUpdate, currentSeason);
         }
 
         // Calculate the amount of Grown Stalk claimable by `account`.
@@ -512,25 +653,25 @@ library LibSilo {
         uint256 amount,
         LibTokenSilo.Transfer transferType
     )
-        internal
+        external
         returns (
             uint256 initialStalkRemoved,
             uint256 grownStalkRemoved,
             uint256 bdvRemoved,
-            GerminationSide side
+            GerminationSide side,
+            uint256 roundingSurplusRemoved
         )
     {
         AppStorage storage s = LibAppStorage.diamondStorage();
-        int96 stemTip;
-        (side, stemTip) = LibGerminate.getGerminationState(token, stem);
-        bdvRemoved = LibTokenSilo.removeDepositFromAccount(account, token, stem, amount);
+        (side, ) = LibGerminate.getGerminationState(token, stem);
+        (bdvRemoved, grownStalkRemoved, roundingSurplusRemoved) = LibTokenSilo
+            .removeDepositWithGrownStalk(account, token, stem, amount);
 
         // the initial and grown stalk are seperated as there are instances
         // where the initial stalk issued for a deposit is germinating. Grown stalk never germinates,
         // and thus is not included in the germinating stalk.
         initialStalkRemoved = bdvRemoved.mul(s.sys.silo.assetSettings[token].stalkIssuedPerBdv);
 
-        grownStalkRemoved = stalkReward(stem, stemTip, bdvRemoved.toUint128());
         /**
          *  {_removeDepositFromAccount} is used for both withdrawing and transferring deposits.
          *  In the case of a withdraw, only the {TransferSingle} Event needs to be emitted.
@@ -566,15 +707,13 @@ library LibSilo {
         address token,
         int96[] calldata stems,
         uint256[] calldata amounts
-    ) internal returns (AssetsRemoved memory ar) {
+    ) external returns (AssetsRemoved memory ar) {
         AppStorage storage s = LibAppStorage.diamondStorage();
 
         uint256[] memory bdvsRemoved = new uint256[](stems.length);
         uint256[] memory removedDepositIDs = new uint256[](stems.length);
-        LibGerminate.GermStem memory germStem = LibGerminate.getGerminatingStem(token);
         for (uint256 i; i < stems.length; ++i) {
-            GerminationSide side = LibGerminate._getGerminationState(stems[i], germStem);
-            uint256 crateBdv = LibTokenSilo.removeDepositFromAccount(
+            (uint256 crateBdv, uint256 crateStalk, ) = LibTokenSilo.removeDepositWithGrownStalk(
                 account,
                 token,
                 stems[i],
@@ -582,8 +721,8 @@ library LibSilo {
             );
             bdvsRemoved[i] = crateBdv;
             removedDepositIDs[i] = LibBytes.packAddressAndStem(token, stems[i]);
-            uint256 crateStalk = stalkReward(stems[i], germStem.stemTip, crateBdv.toUint128());
 
+            (GerminationSide side, ) = LibGerminate.getGerminationState(token, stems[i]);
             // if the deposit is germinating, decrement germinating values,
             // otherwise increment deposited values.
             if (side == GerminationSide.NOT_GERMINATING) {
@@ -675,8 +814,8 @@ library LibSilo {
         uint256 accountRoots
     ) internal view returns (uint256 beans) {
         AppStorage storage s = LibAppStorage.diamondStorage();
-        // There will be no Roots before the first Deposit is made.
-        if (s.sys.silo.roots == 0) return 0;
+        // There will be no Roots before the first Deposit is made (or in an empty Silo).
+        if (s.sys.silo.roots == 0 || s.sys.silo.stalk == 0) return 0;
 
         uint256 stalk = s.sys.silo.stalk.mul(accountRoots).div(s.sys.silo.roots);
         // Beanstalk rounds down when minting Roots. Thus, it is possible that

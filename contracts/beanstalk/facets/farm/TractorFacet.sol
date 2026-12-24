@@ -10,6 +10,7 @@ import {ReentrancyGuard} from "contracts/beanstalk/ReentrancyGuard.sol";
 import {LibRedundantMath256} from "contracts/libraries/Math/LibRedundantMath256.sol";
 import {LibTractor} from "contracts/libraries/LibTractor.sol";
 import {LibDiamond} from "contracts/libraries/LibDiamond.sol";
+import {LibEth} from "contracts/libraries/Token/LibEth.sol";
 import {LibTransfer, IERC20} from "contracts/libraries/Token/LibTransfer.sol";
 import {IERC1271} from "@openzeppelin/contracts/interfaces/IERC1271.sol";
 
@@ -88,7 +89,9 @@ contract TractorFacet is Invariable, ReentrancyGuard {
 
         LibTractor._incrementBlueprintNonce(requisition.blueprintHash);
         LibTractor._setPublisher(payable(requisition.blueprint.publisher));
+        uint256 outer = LibEth.enter();
         _;
+        LibEth.restore(outer);
         LibTractor._resetPublisher();
         emit Tractor(
             msg.sender,

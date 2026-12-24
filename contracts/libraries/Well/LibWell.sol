@@ -407,7 +407,8 @@ library LibWell {
                 )
             returns (uint256 newReserve) {
                 // Measure the delta of the non bean reserve.
-                // Due to the invariant of the well function, old reserve > new reserve.
+                // Return 0 if rounding produces no measurable output or underflow.
+                if (newReserve >= oldReserve) return 0;
                 uint256 delta = oldReserve - newReserve;
                 price = (10 ** (IERC20Decimals(nonBeanToken).decimals() + 6)) / delta;
             } catch {

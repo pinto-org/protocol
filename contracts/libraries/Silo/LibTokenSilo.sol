@@ -3,21 +3,23 @@
  */
 pragma solidity ^0.8.20;
 
+import {LibDepositGrownStalk} from "./LibDepositGrownStalk.sol";
+
 import {LibRedundantMath256} from "contracts/libraries/Math/LibRedundantMath256.sol";
 import {SafeCast} from "@openzeppelin/contracts/utils/math/SafeCast.sol";
 import {LibAppStorage} from "../LibAppStorage.sol";
 import {AppStorage} from "contracts/beanstalk/storage/AppStorage.sol";
-import {Deposited, GerminationSide} from "contracts/beanstalk/storage/System.sol";
+import {GerminationSide} from "contracts/beanstalk/storage/System.sol";
 import {DepositListData} from "contracts/beanstalk/storage/Account.sol";
-import {C} from "../../C.sol";
 import {LibRedundantMath32} from "contracts/libraries/Math/LibRedundantMath32.sol";
 import {LibRedundantMath128} from "contracts/libraries/Math/LibRedundantMath128.sol";
 import {LibRedundantMathSigned128} from "contracts/libraries/Math/LibRedundantMathSigned128.sol";
 import {LibRedundantMathSigned96} from "contracts/libraries/Math/LibRedundantMathSigned96.sol";
 import {LibBytes} from "contracts/libraries/LibBytes.sol";
 import {LibGerminate} from "contracts/libraries/Silo/LibGerminate.sol";
-import {LibWhitelistedTokens} from "contracts/libraries/Silo/LibWhitelistedTokens.sol";
 import {LibTractor} from "contracts/libraries/LibTractor.sol";
+import {LibOrderedDeposits} from "contracts/libraries/Silo/LibOrderedDeposits.sol";
+import {LibAutoConvertPriority} from "contracts/libraries/Convert/LibAutoConvertPriority.sol";
 
 /**
  * @title LibTokenSilo
@@ -289,6 +291,10 @@ library LibTokenSilo {
         s.accts[account].deposits[depositId].bdv = s.accts[account].deposits[depositId].bdv.add(
             bdv.toUint128()
         );
+        if (amount > 0 && s.sys.orderedDeposits[token].enabled) {
+            LibOrderedDeposits.onAdd(account, token, stem, amount);
+        }
+        if (s.sys.autoConvert.active) LibAutoConvertPriority.onChange(account, token, stem);
 
         // Will not overflow b/c crateBDV <= type(uint128).max
         s.accts[account].mowStatuses[token].bdv = s.accts[account].mowStatuses[token].bdv.add(
@@ -314,6 +320,40 @@ library LibTokenSilo {
         emit AddDeposit(account, token, stem, amount, bdv);
     }
 
+    /// @notice Add a deposit with exact Grown independently of its maturity stem.
+    function addDepositWithGrownStalk(
+        address account,
+        address token,
+        int96 stem,
+        uint256 amount,
+        uint256 bdv,
+        uint256 grownStalk,
+        Transfer transferType
+    ) public {
+        addDepositWithGrownStalk(account, token, stem, amount, bdv, grownStalk, 0, transferType);
+    }
+
+    /// @notice Add a deposit with exact Grown and carried split-rounding surplus.
+    function addDepositWithGrownStalk(
+        address account,
+        address token,
+        int96 stem,
+        uint256 amount,
+        uint256 bdv,
+        uint256 grownStalk,
+        uint256 roundingSurplus,
+        Transfer transferType
+    ) public {
+        addDepositToAccount(account, token, stem, amount, bdv, transferType);
+        LibDepositGrownStalk.add(
+            account,
+            LibBytes.packAddressAndStem(token, stem),
+            calculateStalkFromStemAndBdv(token, stem, bdv),
+            grownStalk,
+            roundingSurplus
+        );
+    }
+
     //////////////////////// REMOVE DEPOSIT ////////////////////////
 
     /**
@@ -333,24 +373,49 @@ library LibTokenSilo {
      * in places where multiple deposits are removed simultaneously, including
      * {TokenSilo-removeDepositsFromAccount} and {TokenSilo-_transferDeposits}.
      */
+    function removeDepositWithGrownStalk(
+        address account,
+        address token,
+        int96 stem,
+        uint256 amount
+    ) public returns (uint256 bdv, uint256 grownStalk, uint256 roundingSurplus) {
+        (, uint256 originalBdv) = getDeposit(account, token, stem);
+        bdv = removeDepositFromAccount(account, token, stem, amount);
+        (grownStalk, roundingSurplus) = LibDepositGrownStalk.remove(
+            account,
+            LibBytes.packAddressAndStem(token, stem),
+            uint256(int256(stemTipForToken(token)) - int256(stem)),
+            originalBdv,
+            bdv
+        );
+    }
+
+    // Raw inventory primitive. Stalk-bearing operations use removeDepositWithGrownStalk.
     function removeDepositFromAccount(
         address account,
         address token,
         int96 stem,
         uint256 amount
-    ) internal returns (uint256 crateBDV) {
+    ) public returns (uint256 crateBDV) {
         AppStorage storage s = LibAppStorage.diamondStorage();
         uint256 depositId = LibBytes.packAddressAndStem(token, stem);
 
         uint256 crateAmount = s.accts[account].deposits[depositId].amount;
         crateBDV = s.accts[account].deposits[depositId].bdv;
         require(amount <= crateAmount, "Silo: Crate balance too low.");
+        if (amount > 0) {
+            if (s.sys.orderedDeposits[token].enabled) {
+                LibOrderedDeposits.onRemove(account, token, stem, amount, crateAmount);
+            }
+        }
 
         // Partial remove
         if (amount < crateAmount) {
             // round up removal of BDV. (x - 1)/y + 1
             // https://stackoverflow.com/questions/17944
-            uint256 removedBDV = amount.mul(crateBDV).sub(1).div(crateAmount).add(1);
+            uint256 removedBDV = crateBDV == 0
+                ? 0
+                : amount.mul(crateBDV).sub(1).div(crateAmount).add(1);
             uint256 updatedBDV = crateBDV.sub(removedBDV);
             uint256 updatedAmount = crateAmount.sub(amount);
 
@@ -358,6 +423,7 @@ library LibTokenSilo {
             // which are both <= type(uint128).max
             s.accts[account].deposits[depositId].amount = uint128(updatedAmount);
             s.accts[account].deposits[depositId].bdv = uint128(updatedBDV);
+            if (s.sys.autoConvert.active) LibAutoConvertPriority.onChange(account, token, stem);
 
             s.accts[account].mowStatuses[token].bdv = s.accts[account].mowStatuses[token].bdv.sub(
                 uint128(removedBDV)
@@ -495,11 +561,32 @@ library LibTokenSilo {
         // The check in the above line guarantees that subtraction result is positive
         // and thus the cast to `uint256` is safe.
         uint256 deltaStemTip = uint256(int256(_stemTip.sub(stem)));
-        // no stalk has grown if the stem is equal to the stemTip.
-        if (deltaStemTip == 0) return 0;
         (, uint256 bdv) = getDeposit(account, token, stem);
+        grownStalk = LibDepositGrownStalk.grown(
+            account,
+            LibBytes.packAddressAndStem(token, stem),
+            deltaStemTip.mul(bdv)
+        );
+    }
 
-        grownStalk = deltaStemTip.mul(bdv);
+    /**
+     * @dev returns the Grown Stalk of a deposit eligible toward fee-free redemption thresholds
+     * (excluding any unearned split-rounding surplus).
+     */
+    function eligibleGrownStalkForDeposit(
+        address account,
+        address token,
+        int96 stem
+    ) internal view returns (uint256 grownStalk) {
+        int96 _stemTip = stemTipForToken(token);
+        require(stem <= _stemTip, "Silo: Invalid Deposit");
+        uint256 deltaStemTip = uint256(int256(_stemTip.sub(stem)));
+        (, uint256 bdv) = getDeposit(account, token, stem);
+        grownStalk = LibDepositGrownStalk.eligibleGrown(
+            account,
+            LibBytes.packAddressAndStem(token, stem),
+            deltaStemTip.mul(bdv)
+        );
     }
 
     /**

@@ -6,6 +6,7 @@ import {TestHelper, LibTransfer, C, IMockFBeanstalk} from "test/foundry/utils/Te
 import {OracleFacet} from "contracts/beanstalk/facets/sun/OracleFacet.sol";
 import {MockChainlinkAggregator} from "contracts/mocks/MockChainlinkAggregator.sol";
 import {MockToken} from "contracts/mocks/MockToken.sol";
+import {MockUniswapV3Pool} from "contracts/mocks/uniswap/MockUniswapV3Pool.sol";
 import {LSDChainlinkOracle} from "contracts/ecosystem/oracles/LSDChainlinkOracle.sol";
 import {LibChainlinkOracle} from "contracts/libraries/Oracle/LibChainlinkOracle.sol";
 import {IMockFBeanstalk} from "contracts/interfaces/IMockFBeanstalk.sol";
@@ -71,6 +72,22 @@ contract OracleTest is TestHelper {
         assertEq(usdTokenPriceFromExternal, 0.00002e8, "usdTokenPriceFromExternal"); // e8 because wbtc has 8 decimals
     }
 
+    function test_uniswap_unavailableQuoteInvalidatesWellPrice() public {
+        setupUniswapWBTCOracleImplementation();
+        MockUniswapV3Pool(WBTC_USDC_03_POOL).setOracleFailure(true);
+
+        OracleFacet oracle = OracleFacet(BEANSTALK);
+        assertEq(oracle.getUsdTokenPriceFromExternal(WBTC, 0), 0);
+        assertEq(oracle.getTokenUsdPriceFromExternal(WBTC, 0), 0);
+
+        IERC20[] memory tokens = new IERC20[](2);
+        tokens[0] = IERC20(BEAN);
+        tokens[1] = IERC20(WBTC);
+        (uint256[] memory ratios, , bool valid) = oracle.getRatiosAndBeanIndex(tokens, 1 hours);
+        assertFalse(valid);
+        assertEq(ratios[1], 0);
+    }
+
     /**
      * @notice verifies functionality with LSDChainlinkOracle.sol.
      */
@@ -134,6 +151,50 @@ contract OracleTest is TestHelper {
         // (1/1200 * 600) + (1/1000 * 1000) + (1/1100 * 500) + (1/1000 * 300) + (1/900 * 1150) + (1/1200 * 50) / 3600 = 0.000992774971941638 * 1e18
         assertEq(tokenUsdPrice, 1018.055555e6);
         assertEq(usdTokenPrice, 0.000992774971941638e18);
+    }
+
+    function test_oracle_twap_maxRoundsCap() public {
+        // Ensure block.timestamp is large enough for 201+ rounds spaced 10s apart.
+        vm.warp(1_000_000);
+        uint256 maxRounds = LibChainlinkOracle.MAX_TWAP_ROUNDS;
+        uint256 step = 10;
+
+        // Add maxRounds + 1 rounds: latest at t=0, oldest at t = maxRounds * step.
+        // Traversing back to endTimestamp takes exactly maxRounds historical getRoundData calls.
+        for (uint256 i = maxRounds; ; ) {
+            mockAddRound(ETH_USD_CHAINLINK_PRICE_AGGREGATOR, 1000e6, i * step);
+            if (i == 0) break;
+            --i;
+        }
+
+        uint256 lookbackAtCap = maxRounds * step;
+        assertEq(
+            OracleFacet(BEANSTALK).getTokenUsdTwap(WETH, lookbackAtCap),
+            1000e6,
+            "TWAP at exact MAX_TWAP_ROUNDS should succeed"
+        );
+        assertEq(
+            OracleFacet(BEANSTALK).getUsdTokenTwap(WETH, lookbackAtCap),
+            1e15,
+            "Inverted TWAP at exact MAX_TWAP_ROUNDS should succeed"
+        );
+
+        // Add one more round after advancing time by `step`, so lookback of (maxRounds + 1) * step
+        // requires maxRounds + 1 historical getRoundData calls and must deterministically return 0.
+        vm.warp(block.timestamp + step);
+        mockAddRound(ETH_USD_CHAINLINK_PRICE_AGGREGATOR, 1000e6, 0);
+
+        uint256 lookbackOverCap = (maxRounds + 1) * step;
+        assertEq(
+            OracleFacet(BEANSTALK).getTokenUsdTwap(WETH, lookbackOverCap),
+            0,
+            "TWAP exceeding MAX_TWAP_ROUNDS should return 0"
+        );
+        assertEq(
+            OracleFacet(BEANSTALK).getUsdTokenTwap(WETH, lookbackOverCap),
+            0,
+            "Inverted TWAP exceeding MAX_TWAP_ROUNDS should return 0"
+        );
     }
 
     // oracle helpers:

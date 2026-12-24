@@ -4,6 +4,7 @@
 
 pragma solidity ^0.8.20;
 
+import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
 import {Listing} from "./Listing.sol";
 import {LibTransfer} from "contracts/libraries/Token/LibTransfer.sol";
 import {LibMarket} from "contracts/libraries/LibMarket.sol";
@@ -54,6 +55,10 @@ abstract contract Order is Listing {
             podOrder.minFillAmount > 0,
             "Marketplace: Minimum fill amount must be greater than 0."
         );
+        require(
+            _minFillCost(podOrder) <= beanAmount,
+            "Marketplace: Order amount must be >= minimum fill cost."
+        );
 
         id = _getOrderId(podOrder);
 
@@ -100,10 +105,14 @@ abstract contract Order is Listing {
         );
 
         bytes32 id = _getOrderId(podOrder);
+        uint256 orderBeans = s.sys.podOrders[id];
+        require(orderBeans > 0, "Marketplace: Order does not exist.");
 
         uint256 costInBeans = (podAmount * podOrder.pricePerPod) / 1000000;
-        require(costInBeans <= s.sys.podOrders[id], "Marketplace: Not enough beans in order.");
-        s.sys.podOrders[id] = s.sys.podOrders[id] - costInBeans;
+        require(costInBeans > 0, "Marketplace: Fill cost must be > 0.");
+        require(costInBeans <= orderBeans, "Marketplace: Not enough beans in order.");
+        uint256 remainingBeans = orderBeans - costInBeans;
+        s.sys.podOrders[id] = remainingBeans;
         s.sys.orderLockedBeans -= costInBeans;
 
         LibTransfer.sendToken(BeanstalkERC20(s.sys.bean), costInBeans, filler, mode);
@@ -113,10 +122,6 @@ abstract contract Order is Listing {
         }
 
         _transferPlot(filler, podOrder.orderer, podOrder.fieldId, index, start, podAmount);
-
-        if (s.sys.podOrders[id] == 0) {
-            delete s.sys.podOrders[id];
-        }
 
         emit PodOrderFilled(
             filler,
@@ -128,6 +133,17 @@ abstract contract Order is Listing {
             podAmount,
             costInBeans
         );
+
+        if (remainingBeans == 0) {
+            delete s.sys.podOrders[id];
+        } else if (remainingBeans < _minFillCost(podOrder)) {
+            _cancelPodOrder(podOrder, LibTransfer.To.INTERNAL);
+        }
+    }
+
+    function _minFillCost(PodOrder calldata podOrder) private pure returns (uint256) {
+        uint256 minCost = Math.mulDiv(podOrder.minFillAmount, podOrder.pricePerPod, 1000000);
+        return minCost == 0 ? 1 : minCost;
     }
 
     /*

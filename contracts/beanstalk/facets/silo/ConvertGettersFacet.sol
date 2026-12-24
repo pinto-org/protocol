@@ -7,10 +7,14 @@ pragma solidity ^0.8.20;
 import {AppStorage, LibAppStorage} from "contracts/libraries/LibAppStorage.sol";
 import {LibRedundantMath256} from "contracts/libraries/Math/LibRedundantMath256.sol";
 import {LibConvert} from "contracts/libraries/Convert/LibConvert.sol";
+import {LibConvertCapacity} from "contracts/libraries/Convert/LibConvertCapacity.sol";
+import {LibConvertPenalty} from "contracts/libraries/Convert/LibConvertPenalty.sol";
 import {LibWellMinting} from "contracts/libraries/Minting/LibWellMinting.sol";
 import {LibDeltaB} from "contracts/libraries/Oracle/LibDeltaB.sol";
 import {LibGaugeHelpers} from "contracts/libraries/Gauge/LibGaugeHelpers.sol";
 import {GaugeId} from "contracts/beanstalk/storage/System.sol";
+import {LibTokenSilo} from "contracts/libraries/Silo/LibTokenSilo.sol";
+import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
 import {C} from "contracts/C.sol";
 
 /**
@@ -87,39 +91,34 @@ contract ConvertGettersFacet {
     }
 
     /**
-     * @notice Returns currently available convert power for this block
-     * @return convertCapacity The amount of convert power available for this block
+     * @notice Returns the overall Convert Capacity that is left. What converts use returns with time, not
+     * with the next block. See {LibConvertCapacity}.
      */
     function getOverallConvertCapacity() external view returns (uint256) {
-        AppStorage storage s = LibAppStorage.diamondStorage();
-        uint256 _overallCappedDeltaB = LibConvert.abs(LibDeltaB.overallCappedDeltaB());
-        uint256 overallConvertCapacityUsed = s
-            .sys
-            .convertCapacity[block.number]
-            .overallConvertCapacityUsed;
-        return
-            overallConvertCapacityUsed > _overallCappedDeltaB
-                ? 0
-                : _overallCappedDeltaB.sub(overallConvertCapacityUsed);
+        LibConvertCapacity.Capacity memory c;
+        c.overallDeltaB = LibDeltaB.overallCappedDeltaB();
+        return _left(c.overallDeltaB, LibConvertCapacity.load(c).overallUsed);
     }
 
     /**
-     * @notice returns the Convert Capacity for a given well
-     * @dev the convert capacity is the amount of deltaB that can be converted in a block.
-     * This is a function of the capped reserves deltaB.
+     * @notice returns the Convert Capacity left for a given well. See {getOverallConvertCapacity}.
      */
     function getWellConvertCapacity(address well) external view returns (uint256) {
-        AppStorage storage s = LibAppStorage.diamondStorage();
         (int256 deltaB, ) = LibDeltaB.cappedReservesDeltaB(well);
-        return
-            LibConvert.abs(deltaB).sub(
-                s.sys.convertCapacity[block.number].wellConvertCapacityUsed[well]
-            );
+        return _left(deltaB, LibConvertCapacity.usedOfWell(well, deltaB));
+    }
+
+    function _left(int256 deltaB, uint256 used) private pure returns (uint256) {
+        uint256 capacity = LibConvert.abs(deltaB);
+        return capacity > used ? capacity - used : 0;
     }
 
     /**
-     * @notice Calculates the bdv penalized by a convert.
-     * @dev See {LibConvert.calculateStalkPenalty}.
+     * @notice Calculates the bdv penalized by a convert, and the Convert Capacity that it uses.
+     * @param dbs How far the convert moves the deltaB of its Wells. Between Beans and LP only a move in the
+     * other direction than that of the convert counts: the rest follows from `fromAmount`. The overall
+     * deltaB after the convert is not used.
+     * @dev Must be called before the convert. See {LibConvertPenalty}.
      */
     function calculateStalkPenalty(
         LibConvert.DeltaBStorage memory dbs,
@@ -138,15 +137,24 @@ contract ConvertGettersFacet {
             uint256 outputTokenAmountUsed
         )
     {
-        return
-            LibConvert.calculateStalkPenalty(
-                dbs,
-                bdvConverted,
-                overallConvertCapacity,
-                inputToken,
-                outputToken,
-                fromAmount
-            );
+        LibConvertPenalty.StalkPenaltyParams memory p = LibConvertPenalty.prepare(
+            inputToken,
+            outputToken
+        );
+        p.cappedOverallDeltaB = dbs.cappedOverallDeltaB;
+        p.capacity.overallDeltaB = dbs.cappedOverallDeltaB;
+        p.capacity = LibConvertCapacity.load(p.capacity);
+        p.overallConvertCapacity = overallConvertCapacity;
+        p.bdvConverted = bdvConverted;
+        p.fromAmount = fromAmount;
+        if (p.inputLpSupply > 0 && p.outputLpSupply > 0) {
+            // The LP received, which is worth `bdvConverted`.
+            uint256 bdv = LibTokenSilo.beanDenominatedValue(outputToken, p.outputLpSupply);
+            p.toAmount = Math.mulDiv(p.outputLpSupply, bdvConverted, bdv);
+        }
+        p.input.change = dbs.afterInputTokenSpotDeltaB - dbs.beforeInputTokenSpotDeltaB;
+        p.output.change = dbs.afterOutputTokenSpotDeltaB - dbs.beforeOutputTokenSpotDeltaB;
+        return LibConvertPenalty.calculateStalkPenalty(p);
     }
 
     /**

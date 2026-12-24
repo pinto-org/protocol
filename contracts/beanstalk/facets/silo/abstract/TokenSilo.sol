@@ -4,8 +4,6 @@
 pragma solidity ^0.8.20;
 pragma abicoder v2;
 
-import {C} from "contracts/C.sol";
-import {AppStorage} from "contracts/beanstalk/storage/AppStorage.sol";
 import {GerminationSide} from "contracts/beanstalk/storage/System.sol";
 import {SafeERC20, IERC20} from "@openzeppelin/contracts/token/ERC20/utils/SafeERC20.sol";
 import {ReentrancyGuard} from "contracts/beanstalk/ReentrancyGuard.sol";
@@ -18,7 +16,6 @@ import {LibTractor} from "contracts/libraries/LibTractor.sol";
 import {LibRedundantMath256} from "contracts/libraries/Math/LibRedundantMath256.sol";
 import {SafeCast} from "@openzeppelin/contracts/utils/math/SafeCast.sol";
 import {LibBytes} from "contracts/libraries/LibBytes.sol";
-import {LibTransfer} from "contracts/libraries/Token/LibTransfer.sol";
 import {LibTractor} from "contracts/libraries/LibTractor.sol";
 
 /**
@@ -92,7 +89,8 @@ abstract contract TokenSilo is ReentrancyGuard {
             uint256 initalStalkRemoved,
             uint256 grownStalkRemoved,
             uint256 bdvRemoved,
-            GerminationSide side
+            GerminationSide side,
+
         ) = LibSilo._removeDepositFromAccount(
                 account,
                 token,
@@ -232,26 +230,35 @@ abstract contract TokenSilo is ReentrancyGuard {
         int96 stem,
         uint256 amount
     ) internal returns (uint256) {
+        require(amount > 0, "Silo: amount is 0");
+        require(recipient != address(0), "Silo: transfer to the zero address");
         LibSilo._spendDepositAllowance(sender, LibTractor._user(), token, amount);
 
         LibSilo._mow(sender, token);
         // Need to update the recipient's Silo as well.
         LibSilo._mow(recipient, token);
 
-        (uint256 initialStalk, uint256 activeStalk, uint256 bdv, GerminationSide side) = LibSilo
-            ._removeDepositFromAccount(
+        (
+            uint256 initialStalk,
+            uint256 activeStalk,
+            uint256 bdv,
+            GerminationSide side,
+            uint256 roundingSurplus
+        ) = LibSilo._removeDepositFromAccount(
                 sender,
                 token,
                 stem,
                 amount,
                 LibTokenSilo.Transfer.noEmitTransferSingle
             );
-        LibTokenSilo.addDepositToAccount(
+        LibTokenSilo.addDepositWithGrownStalk(
             recipient,
             token,
             stem,
             amount,
             bdv,
+            activeStalk,
+            roundingSurplus,
             LibTokenSilo.Transfer.noEmitTransferSingle
         );
 
@@ -295,38 +302,25 @@ abstract contract TokenSilo is ReentrancyGuard {
         int96[] calldata stems,
         uint256[] calldata amounts
     ) internal returns (uint256[] memory) {
+        require(recipient != address(0), "Silo: transfer to the zero address");
         require(stems.length == amounts.length, "Silo: Crates, amounts are diff lengths.");
 
         LibSilo.AssetsRemoved memory ar;
         uint256[] memory bdvs = new uint256[](stems.length);
         uint256[] memory removedDepositIDs = new uint256[](stems.length);
 
-        // get the germinating stem for the token
-        LibGerminate.GermStem memory germStem = LibGerminate.getGerminatingStem(token);
         // Similar to {removeDepositsFromAccount}, however the Deposit is also
         // added to the recipient's account during each iteration.
         for (uint256 i; i < stems.length; ++i) {
-            GerminationSide side = LibGerminate._getGerminationState(stems[i], germStem);
-            uint256 crateBdv = LibTokenSilo.removeDepositFromAccount(
+            (uint256 crateBdv, uint256 crateStalk) = _transferCrate(
                 sender,
+                recipient,
                 token,
                 stems[i],
                 amounts[i]
             );
-            LibTokenSilo.addDepositToAccount(
-                recipient,
-                token,
-                stems[i],
-                amounts[i],
-                crateBdv,
-                LibTokenSilo.Transfer.noEmitTransferSingle
-            );
-            uint256 crateStalk = LibSilo.stalkReward(
-                stems[i],
-                germStem.stemTip,
-                crateBdv.toUint128()
-            );
 
+            (GerminationSide side, ) = LibGerminate.getGerminationState(token, stems[i]);
             // if the deposit is germinating, increment germinating bdv and stalk,
             // otherwise increment deposited values.
             ar.active.tokens = ar.active.tokens.add(amounts[i]);
@@ -366,5 +360,31 @@ abstract contract TokenSilo is ReentrancyGuard {
         emit LibSilo.RemoveDeposits(sender, token, stems, amounts, ar.active.tokens, bdvs);
 
         return bdvs;
+    }
+
+    function _transferCrate(
+        address sender,
+        address recipient,
+        address token,
+        int96 stem,
+        uint256 amount
+    ) private returns (uint256 crateBdv, uint256 crateStalk) {
+        uint256 crateSurplus;
+        (crateBdv, crateStalk, crateSurplus) = LibTokenSilo.removeDepositWithGrownStalk(
+            sender,
+            token,
+            stem,
+            amount
+        );
+        LibTokenSilo.addDepositWithGrownStalk(
+            recipient,
+            token,
+            stem,
+            amount,
+            crateBdv,
+            crateStalk,
+            crateSurplus,
+            LibTokenSilo.Transfer.noEmitTransferSingle
+        );
     }
 }

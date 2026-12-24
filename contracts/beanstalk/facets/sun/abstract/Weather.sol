@@ -15,29 +15,33 @@ import {LibWeather} from "contracts/libraries/Sun/LibWeather.sol";
 abstract contract Weather is Sun {
     //////////////////// WEATHER INTERNAL ////////////////////
 
-    /**
-     * @notice from deltaB, podRate, change in soil demand, and liquidity to supply ratio,
-     * calculate the caseId, and update the temperature and grownStalkPerBdvToLp.
-     * @param deltaB Pre-calculated deltaB from {Oracle.stepOracle}.
-     * @dev A detailed explanation of the temperature and grownStalkPerBdvToLp
-     * mechanism can be found in the Beanstalk whitepaper.
-     * An explanation of state variables can be found in {AppStorage}.
-     */
-    function calcCaseIdAndHandleRain(
+    /// @dev Evaluate once before scheduling; preserve Rain/temperature application order.
+    function evaluateWeather(
         int256 deltaB
-    ) internal returns (LibEvaluate.BeanstalkState memory bs) {
+    ) internal returns (LibEvaluate.BeanstalkState memory bs, bool hasSupply) {
         uint256 beanSupply = BeanstalkERC20(s.sys.bean).totalSupply();
         // prevents infinite L2SR and podrate
         if (beanSupply == 0) {
-            s.sys.weather.temp = 1e6;
             // Returns an uninitialized Beanstalk State.
             bs.caseId = 9;
-            return bs; // Reasonably low
+            return (bs, false); // Reasonably low
         }
 
-        // Evaluate Beanstalk State, and update temperature and BeanToMaxLpGpPerBdvRatio.
+        // Capture the completed state before any automatic supply or pool mutations.
         bs = LibEvaluate.evaluateBeanstalk(deltaB, beanSupply);
+        hasSupply = true;
+    }
+
+    function applyWeather(
+        LibEvaluate.BeanstalkState memory bs,
+        bool hasSupply,
+        LibFlood.WellDeltaB[] memory observedDeltaBs
+    ) internal {
+        if (!hasSupply) {
+            s.sys.weather.temp = 1e6;
+            return;
+        }
         LibWeather.updateTemperatureAndBeanToMaxLpGpPerBdvRatio(bs);
-        LibFlood.handleRain(bs.caseId);
+        LibFlood.handleRain(bs.caseId, observedDeltaBs);
     }
 }

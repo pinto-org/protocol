@@ -181,8 +181,8 @@ module.exports = {
   WSOL_BASE: nameToAddressMap["WSOL"],
   WSTETH_BASE: nameToAddressMap["wstETH"],
 
-  // Base Params
-  BASE_BLOCK_TIME: 2,
+  // Base Params (Denim upgrade: 200ms blocks)
+  BASE_BLOCK_TIME: 0.2,
 
   // Chainlink Oracles
   BASE_WETH_CHAINLINK_ORACLE,

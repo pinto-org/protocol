@@ -4,6 +4,8 @@ pragma abicoder v2;
 
 import {TestHelper, LibTransfer, IMockFBeanstalk} from "test/foundry/utils/TestHelper.sol";
 import {MockFieldFacet} from "contracts/mocks/mockFacets/MockFieldFacet.sol";
+import {FieldFacet} from "contracts/beanstalk/facets/field/FieldFacet.sol";
+import {TokenFacet} from "contracts/beanstalk/facets/farm/TokenFacet.sol";
 import {C} from "contracts/C.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {console} from "forge-std/console.sol";
@@ -12,6 +14,8 @@ contract FieldTest is TestHelper {
     // events
     event Harvest(address indexed account, uint256 fieldId, uint256[] plots, uint256 beans);
     event Sow(address indexed account, uint256 fieldId, uint256 index, uint256 beans, uint256 pods);
+    event SoilMostlySoldOut(uint256 secondsSinceStart);
+    event SoilSoldOut(uint256 secondsSinceStart);
 
     // Interfaces.
     MockFieldFacet field = MockFieldFacet(BEANSTALK);
@@ -1494,5 +1498,157 @@ contract FieldTest is TestHelper {
         assertTrue(field.isReferralSystemEnabled(), "Referral system should be enabled");
         sowAmountForFarmerWithReferral(farmers[0], 100e6, farmers[1]);
         assertFalse(field.isReferralSystemEnabled(), "Referral system should be disabled");
+    }
+
+    /////////// Regression Tests ///////////
+
+    /**
+     * @notice Sowing down to exact equality with `soilSoldOutThreshold` records the
+     * sold-out timestamp consistently in both single-tx and split-tx Sows, and preserves the first timestamp.
+     */
+    function test_saveSowTime_exactSoldOutThresholdConsistentSingleAndSplit() public {
+        uint256 initialSoil = 100e6;
+        // soilSoldOutThreshold = 10e6, soilMostlySoldOutThreshold = 28e6
+        bs.setSoilE(initialSoil);
+        bean.mint(farmers[0], initialSoil);
+
+        uint256 seasonTimestamp = bs.time().timestamp;
+        vm.warp(seasonTimestamp + 60);
+        uint32 expectedElapsed = 60;
+
+        uint256 snapshot = vm.snapshotState();
+
+        // Single Sow of 90e6 leaves soil == 10e6 == soilSoldOutThreshold -> must record sold-out time.
+        vm.expectEmit(true, true, true, true);
+        emit SoilSoldOut(expectedElapsed);
+        vm.prank(farmers[0]);
+        field.sow(90e6, 0, LibTransfer.From.EXTERNAL);
+
+        assertEq(field.totalSoil(), 10e6, "remaining soil should equal sold-out threshold");
+        assertEq(
+            uint256(bs.weather().thisSowTime),
+            expectedElapsed,
+            "single exact-threshold sow should record sold-out timestamp"
+        );
+
+        // Subsequent Sow at a later timestamp must preserve the first sold-out timestamp.
+        vm.warp(seasonTimestamp + 120);
+        vm.prank(farmers[0]);
+        field.sow(10e6, 0, LibTransfer.From.EXTERNAL);
+        assertEq(
+            uint256(bs.weather().thisSowTime),
+            expectedElapsed,
+            "first sold-out timestamp should be preserved"
+        );
+
+        // Split Sow (80e6 then 10e6) must produce the exact same sold-out timestamp.
+        vm.revertToState(snapshot);
+
+        vm.expectEmit(true, true, true, true);
+        emit SoilMostlySoldOut(expectedElapsed);
+        vm.prank(farmers[0]);
+        field.sow(80e6, 0, LibTransfer.From.EXTERNAL);
+        assertEq(
+            uint256(bs.weather().thisSowTime),
+            type(uint32).max - 1,
+            "first split sow should record mostly-sold-out sentinel"
+        );
+
+        vm.expectEmit(true, true, true, true);
+        emit SoilSoldOut(expectedElapsed);
+        vm.prank(farmers[0]);
+        field.sow(10e6, 0, LibTransfer.From.EXTERNAL);
+        assertEq(
+            uint256(bs.weather().thisSowTime),
+            expectedElapsed,
+            "second split sow at exact threshold should match single sow timestamp"
+        );
+    }
+
+    /**
+     * @notice When initialSoil < 10 (soilSoldOutThreshold == 0), sowing all Soil to 0
+     * must record the sold-out timestamp rather than SOIL_ALMOST_SOLD_OUT_TIME.
+     */
+    function test_saveSowTime_smallInitialSoilBelowTenRecordsSoldOut() public {
+        uint256 initialSoil = 5;
+        bs.setSoilE(initialSoil);
+        bean.mint(farmers[0], initialSoil);
+
+        uint256 seasonTimestamp = bs.time().timestamp;
+        vm.warp(seasonTimestamp + 45);
+
+        vm.expectEmit(true, true, true, true);
+        emit SoilSoldOut(45);
+        vm.prank(farmers[0]);
+        field.sow(initialSoil, 0, LibTransfer.From.EXTERNAL);
+
+        assertEq(field.totalSoil(), 0, "all soil sown");
+        assertEq(
+            uint256(bs.weather().thisSowTime),
+            45,
+            "soil == 0 with initialSoil < 10 should record sold-out timestamp"
+        );
+    }
+
+    /**
+     * @notice sowWithReferral is payable so it composes inside ETH-funded Farm transactions.
+     */
+    function test_sowWithReferral_ethFundedFarm() public {
+        bs.setMaxTempE(100e6);
+        vm.roll(block.number + 500);
+        vm.warp(block.timestamp + 600);
+
+        bs.setReferrerPercentageE(0.1e6);
+        bs.setRefereePercentageE(0.1e6);
+        bs.setTargetReferralPods(1000e6);
+        bs.setTotalReferralPods(0);
+        field.setReferralEligibility(farmers[1], true);
+
+        uint256 sowAmount = 100e6;
+        bean.mint(farmers[0], sowAmount);
+        season.setSoilE(sowAmount);
+        deal(farmers[0], 1 ether);
+
+        bytes[] memory farmCalls = new bytes[](2);
+        farmCalls[0] = abi.encodeWithSelector(
+            TokenFacet.wrapEth.selector,
+            1 ether,
+            LibTransfer.To.INTERNAL
+        );
+        farmCalls[1] = abi.encodeWithSelector(
+            FieldFacet.sowWithReferral.selector,
+            sowAmount,
+            uint256(0),
+            uint256(0),
+            LibTransfer.From.EXTERNAL,
+            farmers[1]
+        );
+
+        vm.prank(farmers[0]);
+        bytes[] memory results = bs.farm{value: 1 ether}(farmCalls);
+
+        (uint256 pods, uint256 referrerPods, uint256 refereePods) = abi.decode(
+            results[1],
+            (uint256, uint256, uint256)
+        );
+        assertGt(pods, 0, "farmer pods minted");
+        assertGt(referrerPods, 0, "referrer pods minted");
+        assertGt(refereePods, 0, "referee pods minted");
+        assertEq(bs.getInternalBalance(farmers[0], WETH), 1 ether, "ETH wrapped in same farm tx");
+    }
+
+    /**
+     * @notice Both checked-in ABI exports declare sowWithReferral as payable.
+     */
+    function test_sowWithReferral_checkedInAbisDeclarePayable() public view {
+        string[2] memory abiPaths = ["abi/Beanstalk.json", "abi/MockBeanstalk.json"];
+        for (uint256 i = 0; i < abiPaths.length; i++) {
+            string memory json = vm.readFile(abiPaths[i]);
+            string memory mutability = vm.parseJsonString(
+                json,
+                "$[?(@.name == 'sowWithReferral')].stateMutability"
+            );
+            assertEq(mutability, "payable", abiPaths[i]);
+        }
     }
 }

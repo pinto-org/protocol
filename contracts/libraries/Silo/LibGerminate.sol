@@ -89,6 +89,9 @@ library LibGerminate {
 
         // germination can only occur after season 3.
         if (season < 2) return;
+        // Defensively reconcile legacy empty-Silo residual Roots before germination or any
+        // subsequent Sunrise shipment runs.
+        LibSilo.resetEmptySiloRootsIfNeeded();
         uint32 germinationSeason = season.sub(2);
 
         // base roots are used if there are no roots in the silo.
@@ -96,7 +99,10 @@ library LibGerminate {
         // in the season.
         uint256 finishedGerminatingStalk = s.sys.silo.unclaimedGerminating[germinationSeason].stalk;
         uint256 rootsFromGerminatingStalk;
-        if (s.sys.silo.roots == 0) {
+        // Guard against an empty-Silo residual Root: `transferStalk` rounds Roots up
+        // while `burnActiveStalk` rounds down, so emptying the Silo can leave `roots > 0` with
+        // `stalk == 0`. Bootstrap using `ROOTS_BASE` in either case to avoid division by zero.
+        if (s.sys.silo.roots == 0 || s.sys.silo.stalk == 0) {
             rootsFromGerminatingStalk = finishedGerminatingStalk.mul(C.getRootsBase());
         } else if (s.sys.silo.unclaimedGerminating[germinationSeason].stalk > 0) {
             rootsFromGerminatingStalk = s.sys.silo.roots.mul(finishedGerminatingStalk).div(
@@ -157,16 +163,12 @@ library LibGerminate {
      * the germination process:
      * - increments the assoicated values (bdv, stalk, roots)
      * - clears the germination struct for the account.
-     *
-     * @return firstGerminatingRoots the roots from the first germinating stalk.
-     * used in {handleRain} to properly set the rain roots of a user,
-     * if the user had deposited in the season prior to a rain.
      */
     function endAccountGermination(
         address account,
         uint32 lastMowedSeason,
         uint32 currentSeason
-    ) internal returns (uint256 firstGerminatingRoots) {
+    ) internal {
         AppStorage storage s = LibAppStorage.diamondStorage();
         bool lastUpdateOdd = isSeasonOdd(lastMowedSeason);
         (uint256 firstStalk, uint256 secondStalk) = getGerminatingStalk(account, lastUpdateOdd);
@@ -185,7 +187,6 @@ library LibGerminate {
             );
             germinatingStalk = firstStalk;
             totalRootsFromGermination = roots;
-            firstGerminatingRoots = roots;
             emit FarmerGerminatingStalkBalanceChanged(
                 account,
                 -int256(uint256(germinatingStalk)),
@@ -212,8 +213,9 @@ library LibGerminate {
 
         // increment users stalk and roots.
         if (germinatingStalk > 0) {
+            uint256 accountRoots = LibSilo.syncAccountRoots(account);
             s.accts[account].stalk = s.accts[account].stalk.add(germinatingStalk);
-            s.accts[account].roots = s.accts[account].roots.add(totalRootsFromGermination);
+            s.accts[account].roots = accountRoots.add(totalRootsFromGermination);
 
             // emit event. Active stalk is incremented, germinating stalk is decremented.
             emit LibSilo.StalkBalanceChanged(

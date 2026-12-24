@@ -108,11 +108,13 @@ contract FieldFacet is Invariable, ReentrancyGuard {
     }
 
     /**
-     * @notice Sow Beans in exchange for Pods. Use at least `minSoil`.
+     * @notice Sow Beans in exchange for Pods.
      * @param beans The number of Beans to Sow
      * @param minTemperature The minimum Temperature at which to Sow
-     * @param minSoil The minimum amount of Soil to use; reverts if there is
-     * less than this much Soil available upon execution
+     * @param minSoil The minimum amount of Soil required preflight; reverts if available Soil
+     * or `beans` is less than `minSoil`. When `mode` is `LibTransfer.From.INTERNAL_TOLERANT`,
+     * funding is capped to the caller's available internal balance and can intentionally fill
+     * below `minSoil`.
      * @param mode The balance to transfer Beans from; see {LibTransfer.From}
      * @return pods The number of Pods received
      */
@@ -135,7 +137,9 @@ contract FieldFacet is Invariable, ReentrancyGuard {
 
     /**
      * @notice Sow Beans in exchange for Pods with a referral. See {FieldFacet.sowWithMin} for more details.
-     * @dev If the referral is not valid, the function will silently return 0 for referrerPods and refereePods.
+     * @dev When `mode` is `LibTransfer.From.INTERNAL_TOLERANT`, funding is capped to the caller's
+     * available internal balance and can intentionally fill below `minSoil`.
+     * If the referral is not valid, the function will silently return 0 for referrerPods and refereePods.
      */
     function sowWithReferral(
         uint256 beans,
@@ -145,6 +149,7 @@ contract FieldFacet is Invariable, ReentrancyGuard {
         address referral
     )
         external
+        payable
         fundsSafu
         noSupplyIncrease
         oneOutFlow(s.sys.bean)
@@ -246,11 +251,11 @@ contract FieldFacet is Invariable, ReentrancyGuard {
     //////////////////// REFERRAL ////////////////////
 
     /**
-     * @notice Delegate the referral rewards to a delegate.
-     * @param delegate The address of the delegate to delegate the referral rewards to.
+     * @notice Authorize a delegate address to be eligible as a referrer.
+     * @param delegate The address to grant referral eligibility to (does not redirect the caller's own referral rewards).
      * @dev Delegation to address(0) is not allowed to prevent storage pollution.
      */
-    function delegateReferralRewards(address delegate) external {
+    function delegateReferralRewards(address delegate) external nonReentrant {
         address user = LibTractor._user();
         uint256 af = s.sys.activeField;
         require(delegate != user, "Field: delegate cannot be the user");
@@ -278,7 +283,7 @@ contract FieldFacet is Invariable, ReentrancyGuard {
             "Field: delegate is already eligible"
         );
 
-        // delegate the referral rewards to the delegate.
+        // Record the delegate and mark them eligible as a referrer.
         s.accts[user].fields[af].referral.delegate = delegate;
         s.accts[delegate].fields[af].referral.eligibility = true;
     }

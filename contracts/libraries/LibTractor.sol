@@ -4,6 +4,7 @@
 
 pragma solidity ^0.8.20;
 
+import {LibTractorPipe} from "./LibTractorPipe.sol";
 import {LibTractorStorage} from "./LibTractorStorage.sol";
 import {LibTransientStorage} from "./LibTransientStorage.sol";
 import {LibBytes} from "./LibBytes.sol";
@@ -120,8 +121,9 @@ library LibTractor {
     /** @notice Return current activePublisher address.
      * @return publisher current activePublisher address
      */
-    function _getActivePublisher() internal view returns (address payable) {
-        return LibTractorStorage.tractorStorage().activePublisher;
+    function _getActivePublisher() internal view returns (address payable publisher) {
+        publisher = LibTractorStorage.tractorStorage().activePublisher;
+        if (publisher == address(0)) return LibTractorPipe.publisher();
     }
 
     /**
@@ -133,6 +135,12 @@ library LibTractor {
         if (uint160(bytes20(address(user))) <= 1) {
             user = payable(msg.sender);
         }
+    }
+
+    /// @notice Resolve the signed user without granting any external Pipe callback authority.
+    function _directUser() internal view returns (address payable user) {
+        user = LibTractorStorage.tractorStorage().activePublisher;
+        if (uint160(address(user)) <= 1) user = payable(msg.sender);
     }
 
     /**
@@ -228,7 +236,9 @@ library LibTractor {
      * @return The hash of the currently executing blueprint
      */
     function _getCurrentBlueprintHash() internal view returns (bytes32) {
-        return LibTractorStorage.tractorStorage().currentBlueprintHash;
+        bytes32 hash = LibTractorStorage.tractorStorage().currentBlueprintHash;
+        if (hash == bytes32(0)) return LibTractorPipe.orderHash();
+        return hash;
     }
 
     /**
@@ -277,7 +287,9 @@ library LibTractor {
      * @return The operator address
      */
     function _getOperator() internal view returns (address) {
-        return LibTractorStorage.tractorStorage().operator;
+        address operator = LibTractorStorage.tractorStorage().operator;
+        if (operator == address(0)) return LibTractorPipe.operator();
+        return operator;
     }
 
     /**
@@ -366,7 +378,13 @@ library LibTractor {
         results = new bytes[](calls.length);
         for (uint256 i = 0; i < calls.length; ++i) {
             require(calls[i].callData.length != 0, "LibTractor: empty AdvancedFarmCall");
-            results[i] = LibFarm._advancedFarm(calls[i], results);
+            // Exceptions can be entered only by an exact, publisher-signed static Farm step.
+            AdvancedFarmCall memory call = calls[i];
+            bool signedStaticCall = requisition.blueprint.operatorPasteInstrs.length == 0 &&
+                (call.clipboard.length == 0 || call.clipboard[0] == 0);
+            if (signedStaticCall) LibTractorPipe.setSignedCall(keccak256(call.callData));
+            results[i] = LibFarm._advancedFarm(call, results);
+            if (signedStaticCall) LibTractorPipe.setSignedCall(bytes32(0));
         }
 
         // Clear current blueprint hash.

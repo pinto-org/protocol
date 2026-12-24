@@ -106,9 +106,19 @@ contract GaugeGettersFacet {
             uint256 wellDepositedBdv = s.sys.silo.balances[well].depositedBdv;
             // avoid division by zero when no BDV is deposited or initial deposits are still germinating.
             if (wellDepositedBdv == 0) return 0;
+            // Match the Seed Gauge: a Well below the minimum share of LP BDV is treated as
+            // empty, and its retained points do not apply to its balance.
+            if (LibSeedGauge.isBelowMinimumBdv(wellDepositedBdv, _totalLpDepositedBdv())) return 0;
             return wellGaugePoints.mul(LibSeedGauge.BDV_PRECISION).div(wellDepositedBdv);
         } else {
             revert("Token not supported");
+        }
+    }
+
+    function _totalLpDepositedBdv() private view returns (uint256 totalLpBdv) {
+        address[] memory lpTokens = LibWhitelistedTokens.getWhitelistedLpTokens();
+        for (uint256 i; i < lpTokens.length; ++i) {
+            totalLpBdv = totalLpBdv.add(s.sys.silo.balances[lpTokens[i]].depositedBdv);
         }
     }
 
@@ -150,22 +160,17 @@ contract GaugeGettersFacet {
 
     /**
      * @notice Gets the stalk per Gauge Point. Used In gauge system.
+     * @dev Uses the same LP point budget as the Seed Gauge. Stored points for empty LP pools
+     * are retained for subsequent Seasons and do not add to the point budget.
      */
     function getGrownStalkIssuedPerGp() external view returns (uint256) {
-        address[] memory lpGaugeTokens = LibWhitelistedTokens.getWhitelistedLpTokens();
-        uint256 totalGaugePoints;
-        for (uint i; i < lpGaugeTokens.length; i++) {
-            totalGaugePoints = totalGaugePoints.add(
-                s.sys.silo.assetSettings[lpGaugeTokens[i]].gaugePoints
-            );
-        }
-        uint256 newGrownStalk = getGrownStalkIssuedPerSeason();
-        totalGaugePoints = totalGaugePoints.add(
+        uint256 totalGaugePoints = uint256(s.sys.seedGauge.maxTotalGaugePoints).add(
             getBeanGaugePointsPerBdv().mul(s.sys.silo.balances[s.sys.bean].depositedBdv).div(
                 LibSeedGauge.BDV_PRECISION
             )
         );
-        return newGrownStalk.mul(1e18).div(totalGaugePoints);
+        if (totalGaugePoints == 0) return 0;
+        return getGrownStalkIssuedPerSeason().mul(1e18).div(totalGaugePoints);
     }
 
     /**
@@ -245,26 +250,40 @@ contract GaugeGettersFacet {
             side = GerminationSide.EVEN;
         }
 
-        // Summate total deposited BDV across all whitelisted LP tokens.
-        // get the total optimal deposited BDV percent for all LP tokens.
+        // Summate total deposited BDV across all whitelisted LP tokens, then exclude empty Wells and
+        // those below the minimum share using the same active-Well calculation as Sunrise.
+        uint256[] memory depositedBdvs = new uint256[](whitelistedLpTokens.length);
         uint256 totalLpBdv;
-        uint256 totalOptimalDepositedBdvPercent;
+        uint256 tokenIndex = type(uint256).max;
         for (uint256 i; i < whitelistedLpTokens.length; ++i) {
             uint256 finishedGerminatingBdv = s
             .sys
             .silo
             .germinating[side][whitelistedLpTokens[i]].bdv;
-            totalLpBdv = totalLpBdv
-                .add(s.sys.silo.balances[whitelistedLpTokens[i]].depositedBdv)
+            depositedBdvs[i] = uint256(s.sys.silo.balances[whitelistedLpTokens[i]].depositedBdv)
                 .add(finishedGerminatingBdv);
-            totalOptimalDepositedBdvPercent = totalOptimalDepositedBdvPercent.add(
-                s.sys.silo.assetSettings[whitelistedLpTokens[i]].optimalPercentDepositedBdv
-            );
+            totalLpBdv = totalLpBdv.add(depositedBdvs[i]);
+            if (whitelistedLpTokens[i] == token) {
+                tokenIndex = i;
+            }
         }
-        uint256 depositedBdv = s.sys.silo.balances[token].depositedBdv;
-        uint256 percentDepositedBdv = depositedBdv.mul(100e6).div(totalLpBdv);
+
+        (uint256 activeLpBdv, uint256 totalOptimalDepositedBdvPercent) = LibSeedGauge
+            .calcActiveLpMetrics(whitelistedLpTokens, depositedBdvs, totalLpBdv);
 
         AssetSettings memory ss = s.sys.silo.assetSettings[token];
+        if (activeLpBdv == 0 || totalOptimalDepositedBdvPercent == 0) {
+            return ss.gaugePoints;
+        }
+
+        uint256 depositedBdv = tokenIndex != type(uint256).max
+            ? depositedBdvs[tokenIndex]
+            : s.sys.silo.balances[token].depositedBdv;
+        uint256 percentDepositedBdv = depositedBdv.mul(100e6).div(activeLpBdv);
+        if (percentDepositedBdv == 0) {
+            return ss.gaugePoints;
+        }
+
         return
             LibSeedGauge.calcGaugePoints(ss, percentDepositedBdv, totalOptimalDepositedBdvPercent);
     }

@@ -73,11 +73,7 @@ library LibCases {
     // BeantoMaxLPGaugePointPerBdvRatio is decrement by 50%.
 
     //////////////////////////////////////////////////////////     [  mT  ][  bT  ][       mL         ][       BL         ][ null ]
-    bytes32 internal constant T_PLUS_2_L_MINUS_FIFTY =   bytes32(0x05F5E100001E848000056BC75E2D63100000FFFD4A1C50E94E78000000000000); // temperature increased by 2%,   Bean2maxLpGpPerBdv decreased by 50.
-    bytes32 internal constant T_PLUS_1_L_MINUS_FIFTY =   bytes32(0x05F5E100000F424000056BC75E2D63100000FFFD4A1C50E94E78000000000000); // temperature increased by 1%,   Bean2maxLpGpPerBdv decreased by 50.
-    bytes32 internal constant T_PLUS_05_L_MINUS_FIFTY =  bytes32(0x05F5E1000007A12000056BC75E2D63100000FFFD4A1C50E94E78000000000000); // temperature increased by 0.5%, Bean2maxLpGpPerBdv decreased by 50.
     bytes32 internal constant T_PLUS_0_L_MINUS_FIFTY =   bytes32(0x05F5E1000000000000056BC75E2D63100000FFFD4A1C50E94E78000000000000); // temperature increased by 0%,   Bean2maxLpGpPerBdv decreased by 50.
-    bytes32 internal constant T_MINUS_05_L_MINUS_FIFTY = bytes32(0x05F5E100FFF85EE000056BC75E2D63100000FFFD4A1C50E94E78000000000000); // temperature decreased by 0.5%, Bean2maxLpGpPerBdv decreased by 50.
     bytes32 internal constant T_MINUS_1_L_MINUS_FIFTY =  bytes32(0x05F5E100FFF0BDC000056BC75E2D63100000FFFD4A1C50E94E78000000000000); // temperature decreased by 1%,   Bean2maxLpGpPerBdv decreased by 50.
     bytes32 internal constant T_MINUS_3_L_MINUS_FIFTY =  bytes32(0x05F5E100FFD2394000056BC75E2D63100000FFFD4A1C50E94E78000000000000); // temperature decreased by 3%,   Bean2maxLpGpPerBdv decreased by 50.
     //////////////////////////////////////////////////////////  [  mT  ][  bT  ][       mL         ][       BL         ][ null ]
@@ -112,7 +108,6 @@ library LibCases {
         return s.sys.casesV2[caseId];
     }
 
-
     /**
      * @notice given a caseID (0-144), return the data associated.
      * @dev * Each case outputs 4 variables:
@@ -129,31 +124,33 @@ library LibCases {
         cd.bL = int80(uint80(bytes10(_caseData << 144)));
     }
 
+    // Below-peg cases favor Pinto Seeds even at low liquidity. A +1 scalar point
+    // raises the scaled ratio by 1.5 percentage points with the normal 50%-200% bounds.
     function setCasesV2() internal {
         AppStorage storage s = LibAppStorage.diamondStorage();
         s.sys.casesV2 = [
             //               Dsc soil demand,       Steady soil demand,         Inc soil demand,      Debt level
                     /////////////////////// Extremely Low L2SR ///////////////////////
-            bytes32(T_PLUS_2_L_MINUS_FIFTY),    T_PLUS_2_L_MINUS_FIFTY,    T_PLUS_1_L_MINUS_FIFTY, // Exs Low: P < 1
+              bytes32(T_PLUS_2_L_PLUS_ONE),         T_PLUS_2_L_PLUS_ONE,         T_PLUS_1_L_PLUS_ONE, // Exs Low: P < 1
                     T_MINUS_1_L_MINUS_FIFTY,   T_MINUS_3_L_MINUS_FIFTY,   T_MINUS_3_L_MINUS_FIFTY, //          P > 1
                     T_MINUS_1_L_MINUS_FIFTY,   T_MINUS_3_L_MINUS_FIFTY,   T_MINUS_3_L_MINUS_FIFTY, //          P > Q
-                     T_PLUS_2_L_MINUS_FIFTY,    T_PLUS_2_L_MINUS_FIFTY,    T_PLUS_0_L_MINUS_FIFTY, // Rea Low: P < 1
+                       T_PLUS_2_L_PLUS_ONE,         T_PLUS_2_L_PLUS_ONE,         T_PLUS_0_L_PLUS_ONE, // Rea Low: P < 1
                     T_MINUS_1_L_MINUS_FIFTY,   T_MINUS_3_L_MINUS_FIFTY,   T_MINUS_3_L_MINUS_FIFTY, //          P > 1
                     T_MINUS_1_L_MINUS_FIFTY,   T_MINUS_3_L_MINUS_FIFTY,   T_MINUS_3_L_MINUS_FIFTY, //          P > Q
-                     T_PLUS_1_L_MINUS_FIFTY,   T_PLUS_05_L_MINUS_FIFTY,  T_MINUS_05_L_MINUS_FIFTY, // Rea Hgh: P < 1
+                       T_PLUS_1_L_PLUS_ONE,        T_PLUS_05_L_PLUS_ONE,       T_MINUS_05_L_PLUS_ONE, // Rea Hgh: P < 1
                      T_PLUS_0_L_MINUS_FIFTY,   T_MINUS_1_L_MINUS_FIFTY,   T_MINUS_3_L_MINUS_FIFTY, //          P > 1
                      T_PLUS_0_L_MINUS_FIFTY,   T_MINUS_1_L_MINUS_FIFTY,   T_MINUS_3_L_MINUS_FIFTY, //          P > Q
-                     T_PLUS_1_L_MINUS_FIFTY,   T_PLUS_05_L_MINUS_FIFTY,  T_MINUS_05_L_MINUS_FIFTY, // Exs Hgh: P < 1
+                       T_PLUS_1_L_PLUS_ONE,        T_PLUS_05_L_PLUS_ONE,       T_MINUS_05_L_PLUS_ONE, // Exs Hgh: P < 1
                      T_PLUS_0_L_MINUS_FIFTY,   T_MINUS_1_L_MINUS_FIFTY,   T_MINUS_3_L_MINUS_FIFTY, //          P > 1
                      T_PLUS_0_L_MINUS_FIFTY,   T_MINUS_1_L_MINUS_FIFTY,   T_MINUS_3_L_MINUS_FIFTY, //          P > Q
                     /////////////////////// Reasonably Low L2SR ///////////////////////
-                     T_PLUS_2_L_MINUS_FIFTY,    T_PLUS_2_L_MINUS_FIFTY,    T_PLUS_1_L_MINUS_FIFTY, // Exs Low: P < 1
+                       T_PLUS_2_L_PLUS_ONE,         T_PLUS_2_L_PLUS_ONE,         T_PLUS_1_L_PLUS_ONE, // Exs Low: P < 1
                     T_MINUS_1_L_MINUS_FIFTY,   T_MINUS_3_L_MINUS_FIFTY,   T_MINUS_3_L_MINUS_FIFTY, //          P > 1
                     T_MINUS_1_L_MINUS_FIFTY,   T_MINUS_3_L_MINUS_FIFTY,   T_MINUS_3_L_MINUS_FIFTY, //          P > Q
-                     T_PLUS_2_L_MINUS_FIFTY,    T_PLUS_2_L_MINUS_FIFTY,    T_PLUS_0_L_MINUS_FIFTY, // Rea Low: P < 1
+                       T_PLUS_2_L_PLUS_ONE,         T_PLUS_2_L_PLUS_ONE,         T_PLUS_0_L_PLUS_ONE, // Rea Low: P < 1
                     T_MINUS_1_L_MINUS_FIFTY,   T_MINUS_3_L_MINUS_FIFTY,   T_MINUS_3_L_MINUS_FIFTY, //          P > 1
                     T_MINUS_1_L_MINUS_FIFTY,   T_MINUS_3_L_MINUS_FIFTY,   T_MINUS_3_L_MINUS_FIFTY, //          P > Q
-                        T_PLUS_1_L_PLUS_ONE,      T_PLUS_05_L_PLUS_ONE,     T_MINUS_05_L_PLUS_ONE, // Rea Hgh: P < 1
+                       T_PLUS_1_L_PLUS_ONE,        T_PLUS_05_L_PLUS_ONE,       T_MINUS_05_L_PLUS_ONE, // Rea Hgh: P < 1
                        T_PLUS_0_L_MINUS_TWO,     T_MINUS_1_L_MINUS_TWO,     T_MINUS_3_L_MINUS_TWO, //          P > 1
                      T_PLUS_0_L_MINUS_FIFTY,   T_MINUS_1_L_MINUS_FIFTY,   T_MINUS_3_L_MINUS_FIFTY, //          P > Q
                         T_PLUS_1_L_PLUS_ONE,      T_PLUS_05_L_PLUS_ONE,     T_MINUS_05_L_PLUS_ONE, // Exs Hgh: P < 1

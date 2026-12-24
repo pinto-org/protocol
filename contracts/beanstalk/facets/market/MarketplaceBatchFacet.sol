@@ -156,7 +156,16 @@ contract MarketplaceBatchFacet is Invariable, Order {
             totalBeanAmount += params[i].beanAmount;
         }
 
-        LibTransfer.receiveToken(BeanstalkERC20(s.sys.bean), totalBeanAmount, user, mode);
+        uint256 receivedBeanAmount = LibTransfer.receiveToken(
+            BeanstalkERC20(s.sys.bean),
+            totalBeanAmount,
+            user,
+            mode
+        );
+        require(
+            receivedBeanAmount == totalBeanAmount,
+            "Marketplace: Insufficient batch order funding."
+        );
 
         for (uint256 i; i < params.length; i++) {
             ids[i] = _createPodOrder(params[i].order, params[i].beanAmount);

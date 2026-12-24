@@ -4,6 +4,7 @@
 
 pragma solidity ^0.8.20;
 
+import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
 import {PodTransfer} from "./PodTransfer.sol";
 import {LibTransfer} from "contracts/libraries/Token/LibTransfer.sol";
 import {LibMarket} from "contracts/libraries/LibMarket.sol";
@@ -112,26 +113,46 @@ abstract contract Listing is PodTransfer {
             "Marketplace: Listing has expired."
         );
 
-        uint256 podReceiveAmount = (beanPayAmount * 1000000) / podListing.pricePerPod;
-        require(
-            podReceiveAmount <= podListing.podAmount,
-            "Marketplace: Not enough pods in Listing."
+        uint256 exactFullFillPayment = Math.mulDiv(
+            podListing.podAmount,
+            podListing.pricePerPod,
+            1000000,
+            Math.Rounding.Ceil
         );
-
-        // Round.
-        if (podListing.podAmount - podReceiveAmount < (1000000 / podListing.pricePerPod)) {
+        uint256 podReceiveAmount;
+        if (beanPayAmount == exactFullFillPayment) {
             podReceiveAmount = podListing.podAmount;
+        } else {
+            podReceiveAmount = (beanPayAmount * 1000000) / podListing.pricePerPod;
+            require(
+                podReceiveAmount <= podListing.podAmount,
+                "Marketplace: Not enough pods in Listing."
+            );
+
+            // Round.
+            if (podListing.podAmount - podReceiveAmount < (1000000 / podListing.pricePerPod)) {
+                podReceiveAmount = podListing.podAmount;
+            }
         }
 
         require(
-            podReceiveAmount >= podListing.minFillAmount,
+            podReceiveAmount >= podListing.minFillAmount ||
+                podReceiveAmount == podListing.podAmount,
             "Marketplace: Fill must be >= minimum amount."
         );
+
+        uint256 remainingPods = podListing.podAmount - podReceiveAmount;
+        if (remainingPods > 0) {
+            require(
+                remainingPods >= podListing.minFillAmount,
+                "Marketplace: Remaining pods must be >= minimum amount."
+            );
+        }
 
         // Remove old listing and create new listing if necessary.
         delete s.sys.podListings[podListing.fieldId][podListing.index];
 
-        if (podReceiveAmount < podListing.podAmount) {
+        if (remainingPods > 0) {
             uint256 newIndex = podListing.index + podReceiveAmount + podListing.start;
             s.sys.podListings[podListing.fieldId][newIndex] = _hashListing(
                 PodListing(
@@ -139,7 +160,7 @@ abstract contract Listing is PodTransfer {
                     podListing.fieldId,
                     newIndex,
                     0,
-                    podListing.podAmount - podReceiveAmount,
+                    remainingPods,
                     podListing.pricePerPod,
                     podListing.maxHarvestableIndex,
                     podListing.minFillAmount,

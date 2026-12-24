@@ -10,19 +10,20 @@ import {MockToken} from "contracts/mocks/MockToken.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {LibConvert} from "contracts/libraries/Convert/LibConvert.sol";
 import {LibRedundantMath256} from "contracts/libraries/Math/LibRedundantMath256.sol";
-import {MockPipelineConvertFacet, AdvancedPipeCall} from "contracts/mocks/mockFacets/MockPipelineConvertFacet.sol";
+import {PipelineConvertFacet} from "contracts/beanstalk/facets/silo/PipelineConvertFacet.sol";
+import {AdvancedPipeCall} from "contracts/interfaces/IPipeline.sol";
 import "forge-std/Test.sol";
 
 /**
  * @title ConvertCapacityDoubleCountTest
  * @notice Test that convert capacity is not double-counted when multiple converts occur in the same block.
- * @dev This test verifies the fix for the bug where calculateConvertCapacityPenalty() returned
+ * @dev This test verifies the fix for the bug where the penalty calculation returned
  * cumulative values that applyStalkPenalty() added to storage again, causing double-counting.
  */
 contract ConvertCapacityDoubleCountTest is TestHelper {
     using LibRedundantMath256 for uint256;
 
-    MockPipelineConvertFacet pipelineConvert = MockPipelineConvertFacet(BEANSTALK);
+    PipelineConvertFacet pipelineConvert = PipelineConvertFacet(BEANSTALK);
     address beanEthWell = BEAN_ETH_WELL;
 
     address[] farmers;
@@ -70,6 +71,9 @@ contract ConvertCapacityDoubleCountTest is TestHelper {
         int96 stem1 = depositBeanAndPassGermination(convertAmount, farmers[0]);
         int96 stem2 = depositBeanAndPassGermination(convertAmount, farmers[1]);
         int96 stem3 = depositBeanAndPassGermination(convertAmount, farmers[2]);
+        growStalk();
+
+        freezePump(beanEthWell);
 
         // Get initial capacity
         uint256 initialCapacity = bs.getOverallConvertCapacity();
@@ -142,6 +146,9 @@ contract ConvertCapacityDoubleCountTest is TestHelper {
         // Deposit beans for farmers
         int96 stem1 = depositBeanAndPassGermination(convertAmount, farmers[0]);
         int96 stem2 = depositBeanAndPassGermination(convertAmount, farmers[1]);
+        growStalk();
+
+        freezePump(beanEthWell);
 
         // Get initial per-well capacity
         uint256 initialWellCapacity = bs.getWellConvertCapacity(beanEthWell);
@@ -168,7 +175,69 @@ contract ConvertCapacityDoubleCountTest is TestHelper {
         );
     }
 
+    /**
+     * @notice A same-Well LP -> LP Pipeline convert that moves the Well toward peg records its
+     * per-Well capacity usage once.
+     * @dev Before the fix, the input and output branches each recorded the same movement, so
+     * per-Well usage was twice the overall usage and a later convert in the block was over-penalized.
+     */
+    function test_sameWellPipelineConvert_perWellCapacityCountedOnce() public {
+        vm.pauseGasMetering();
+        uint256 beansAddedInPipeline = 300e6;
+
+        setDeltaBforWell(5000e6, beanEthWell, WETH);
+        (int96 stem, uint256 lpAmount) = depositLPAndPassGermination(1000e6, farmers[0]);
+
+        uint256 overallBefore = bs.getOverallConvertCapacity();
+        uint256 wellBefore = bs.getWellConvertCapacity(beanEthWell);
+
+        // Pipeline adds extra Beans single-sided to the same Well, moving it toward peg,
+        // and returns all of the Well's LP (the input LP plus the newly minted LP).
+        bean.mint(PIPELINE, beansAddedInPipeline);
+        AdvancedPipeCall[] memory pipeCalls = createBeanToLPPipeCalls(
+            beansAddedInPipeline,
+            new AdvancedPipeCall[](0)
+        );
+        int96[] memory stems = new int96[](1);
+        stems[0] = stem;
+        uint256[] memory amounts = new uint256[](1);
+        amounts[0] = lpAmount;
+
+        vm.resumeGasMetering();
+        vm.prank(farmers[0]);
+        pipelineConvert.pipelineConvert(beanEthWell, stems, amounts, beanEthWell, pipeCalls);
+        vm.pauseGasMetering();
+
+        uint256 overallUsed = overallBefore - bs.getOverallConvertCapacity();
+        uint256 wellUsed = wellBefore - bs.getWellConvertCapacity(beanEthWell);
+
+        assertGt(overallUsed, 0, "convert should move the Well toward peg");
+        // Only one Well moved, so its per-Well usage matches the overall usage (not twice it).
+        assertApproxEqRel(wellUsed, overallUsed, 0.01e18, "per-Well usage counted once");
+    }
+
     // Helper functions
+
+    function depositLPAndPassGermination(
+        uint256 beanAmount,
+        address user
+    ) internal returns (int96 stem, uint256 lpAmount) {
+        bean.mint(user, beanAmount);
+        vm.prank(user);
+        bean.approve(beanEthWell, type(uint256).max);
+
+        uint256[] memory tokenAmountsIn = new uint256[](2);
+        tokenAmountsIn[0] = beanAmount;
+        vm.prank(user);
+        lpAmount = IWell(beanEthWell).addLiquidity(tokenAmountsIn, 0, user, type(uint256).max);
+
+        vm.startPrank(user);
+        MockToken(beanEthWell).approve(BEANSTALK, type(uint256).max);
+        (, , stem) = bs.deposit(beanEthWell, lpAmount, 0);
+        vm.stopPrank();
+
+        passGermination();
+    }
 
     function depositBeanAndPassGermination(
         uint256 amount,

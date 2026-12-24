@@ -8,14 +8,18 @@ import {LibTransfer} from "contracts/libraries/Token/LibTransfer.sol";
 import {LibWell} from "contracts/libraries/Well/LibWell.sol";
 import {LibSeedGauge} from "contracts/libraries/Gauge/LibSeedGauge.sol";
 import {LibWhitelistedTokens} from "contracts/libraries/Silo/LibWhitelistedTokens.sol";
+import {LibFlood} from "contracts/libraries/Silo/LibFlood.sol";
+import {LibSiloRedemption} from "contracts/libraries/Silo/LibSiloRedemption.sol";
 import {LibGerminate} from "contracts/libraries/Silo/LibGerminate.sol";
 import {LibEvaluate} from "contracts/libraries/LibEvaluate.sol";
 import {Invariable} from "contracts/beanstalk/Invariable.sol";
 import {LibTractor} from "contracts/libraries/LibTractor.sol";
 import {LibRedundantMath256} from "contracts/libraries/Math/LibRedundantMath256.sol";
 import {IBean} from "contracts/interfaces/IBean.sol";
-import {GaugeId} from "contracts/beanstalk/storage/System.sol";
 import {LibGaugeHelpers} from "contracts/libraries/Gauge/LibGaugeHelpers.sol";
+import {LibAutoConvertSunrise} from "contracts/libraries/Convert/LibAutoConvertSunrise.sol";
+import {LibAutoConvert} from "contracts/libraries/Convert/LibAutoConvert.sol";
+import {LibAutoConvertFlowActivation} from "contracts/libraries/Convert/LibAutoConvertFlowActivation.sol";
 
 /**
  * @title SeasonFacet
@@ -38,8 +42,13 @@ contract SeasonFacet is Invariable, Weather {
      * @return reward The number of beans minted to the caller.
      * @dev No out flow because any externally sent reward beans are freshly minted.
      */
-    function sunrise() external payable fundsSafu nonReentrant noOutFlow returns (uint256) {
-        return _gm(LibTractor._user(), LibTransfer.To.EXTERNAL);
+    function sunrise() external payable fundsSafu nonReentrant returns (uint256 reward) {
+        uint256 entryGas = gasleft();
+        address account = LibTractor._directUser();
+        uint256 requiredSeasons;
+        (reward, requiredSeasons) = _gm(account, LibTransfer.To.EXTERNAL);
+        LibAutoConvertSunrise.run(account, entryGas - gasleft());
+        LibAutoConvertFlowActivation.open(requiredSeasons);
     }
 
     /**
@@ -52,22 +61,46 @@ contract SeasonFacet is Invariable, Weather {
     function gm(
         address account,
         LibTransfer.To mode
-    ) public payable fundsSafu noOutFlow nonReentrant returns (uint256) {
-        return _gm(account, mode);
+    ) public payable fundsSafu nonReentrant returns (uint256 reward) {
+        uint256 entryGas = gasleft();
+        uint256 requiredSeasons;
+        (reward, requiredSeasons) = _gm(account, mode);
+        // The optional Sunrise recipient must not veto conversion (e.g. a zero
+        // address or Diamond self-transfer). Its funded reward goes to the caller.
+        LibAutoConvertSunrise.run(LibTractor._directUser(), entryGas - gasleft());
+        LibAutoConvertFlowActivation.open(requiredSeasons);
     }
 
-    function _gm(address account, LibTransfer.To mode) private returns (uint256) {
+    // Keep the original no-outflow invariant over ALL ordinary Sunrise stages.
+    // Conversion runs afterwards under exact LP/Pinto delta and custody checks.
+    function _gm(
+        address account,
+        LibTransfer.To mode
+    ) private noOutFlow returns (uint256 reward, uint256 requiredSeasons) {
         require(!s.sys.paused, "Season: Paused.");
         require(seasonTime() > s.sys.season.current, "Season: Still current Season.");
         checkSeasonTime();
         uint32 season = stepSeason();
-        int256 deltaB = stepOracle();
-        LibGerminate.endTotalGermination(season, LibWhitelistedTokens.getWhitelistedTokens());
-        LibEvaluate.BeanstalkState memory bs = calcCaseIdAndHandleRain(deltaB);
+        LibSiloRedemption.stepEma();
+        (
+            int256 deltaB,
+            bool cycleComplete,
+            LibFlood.WellDeltaB[] memory observedDeltaBs
+        ) = LibAutoConvert.stepOracle();
+        (LibEvaluate.BeanstalkState memory bs, bool hasSupply) = evaluateWeather(deltaB);
+        bool caseValid = hasSupply && !bs.oracleFailure;
+        LibAutoConvertSunrise.captureSchedule(cycleComplete, false, bs.caseId, caseValid);
+        requiredSeasons = LibAutoConvertFlowActivation.close(cycleComplete, bs.caseId, caseValid);
+        if (!cycleComplete)
+            LibAutoConvertSunrise.captureSchedule(false, true, bs.caseId, caseValid);
+        // Removed tokens can still have deposits from the last two Seasons.
+        // Complete their accounting so matured deposits remain withdrawable.
+        LibGerminate.endTotalGermination(season, LibWhitelistedTokens.getSiloTokens());
+        applyWeather(bs, hasSupply, observedDeltaBs);
         stepGauges(bs);
         stepSun(bs);
 
-        return incentivize(account, mode);
+        reward = incentivize(account, mode);
     }
 
     /**

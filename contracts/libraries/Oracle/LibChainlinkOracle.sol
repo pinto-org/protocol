@@ -4,9 +4,7 @@
 
 pragma solidity ^0.8.20;
 
-import {C} from "contracts/C.sol";
 import {IChainlinkAggregator} from "contracts/interfaces/IChainlinkAggregator.sol";
-import {LibRedundantMath256} from "contracts/libraries/Math/LibRedundantMath256.sol";
 
 /**
  * @title Chainlink Oracle Library
@@ -15,19 +13,22 @@ import {LibRedundantMath256} from "contracts/libraries/Math/LibRedundantMath256.
  * - ETH/USD price feed
  **/
 library LibChainlinkOracle {
-    using LibRedundantMath256 for uint256;
-
     uint256 constant PRECISION = 1e6; // use 6 decimal precision.
 
     // timeout for Oracles with a 1 hour heartbeat.
     uint256 constant FOUR_HOUR_TIMEOUT = 14400;
     // timeout for Oracles with a 1 day heartbeat.
     uint256 constant FOUR_DAY_TIMEOUT = 345600;
+    // Upper bound on round reads in a TWAP walk (shared across current and prior phases).
+    uint256 internal constant MAX_TWAP_ROUNDS = 256;
 
     struct TwapVariables {
         uint256 cumulativePrice;
         uint256 endTimestamp;
         uint256 lastTimestamp;
+        uint80 roundId;
+        uint16 phaseId;
+        uint256 steps;
     }
 
     /**
@@ -44,10 +45,7 @@ library LibChainlinkOracle {
         uint256 lookback,
         bool isMillion
     ) internal view returns (uint256 price) {
-        return
-            lookback > 0
-                ? getTwap(priceAggregatorAddress, maxTimeout, tokenDecimals, lookback, isMillion)
-                : getPrice(priceAggregatorAddress, maxTimeout, tokenDecimals, isMillion);
+        return getTwap(priceAggregatorAddress, maxTimeout, tokenDecimals, lookback, isMillion);
     }
 
     function getTokenPrice(
@@ -56,7 +54,7 @@ library LibChainlinkOracle {
         uint256 tokenDecimals,
         uint256 lookback
     ) internal view returns (uint256 price) {
-        return getTokenPrice(priceAggregatorAddress, maxTimeout, tokenDecimals, lookback, false);
+        return getTwap(priceAggregatorAddress, maxTimeout, tokenDecimals, lookback, false);
     }
 
     /**
@@ -72,49 +70,12 @@ library LibChainlinkOracle {
         uint256 tokenDecimals,
         bool isMillion
     ) internal view returns (uint256 price) {
-        IChainlinkAggregator priceAggregator = IChainlinkAggregator(priceAggregatorAddress);
-        // First, try to get current decimal precision:
-        uint8 decimals;
-        try priceAggregator.decimals() returns (uint8 _decimals) {
-            // If call to Chainlink succeeds, record the current decimal precision
-            decimals = _decimals;
-        } catch {
-            // If call to Chainlink aggregator reverts, return a price of 0 indicating failure
-            return 0;
-        }
-
-        // Secondly, try to get latest price data:
-        try priceAggregator.latestRoundData() returns (
-            uint80 roundId,
-            int256 answer,
-            uint256 /* startedAt */,
-            uint256 timestamp,
-            uint80 /* answeredInRound */
-        ) {
-            // Check for an invalid roundId that is 0
-            if (roundId == 0) return 0;
-            if (checkForInvalidTimestampOrAnswer(timestamp, answer, block.timestamp, maxTimeout)) {
-                return 0;
-            }
-
-            // if token decimals is greater than 0, return the TOKEN2/TOKEN1 price instead (i.e invert the price).
-            if (tokenDecimals > 0) {
-                // if `isMillion` is set, return `MillionTOKEN2/TOKEN1` Price instead
-                // (i.e, the amount of TOKEN1 equal to a million of TOKEN2)
-                if (isMillion) tokenDecimals = tokenDecimals + 6;
-                price = uint256(10 ** (tokenDecimals + decimals)).div(uint256(answer));
-            } else {
-                // Adjust to 6 decimal precision.
-                price = uint256(answer).mul(PRECISION).div(10 ** decimals);
-            }
-        } catch {
-            // If call to Chainlink aggregator reverts, return a price of 0 indicating failure
-            return 0;
-        }
+        return getTwap(priceAggregatorAddress, maxTimeout, tokenDecimals, 0, isMillion);
     }
 
     /**
-     * @dev Returns the TWAP price from the Chainlink Oracle over the past `lookback` seconds.
+     * @dev Returns the TWAP price from the Chainlink Oracle over the past `lookback` seconds
+     * (or instantaneous price when `lookback == 0`).
      * Use `tokenDecimals = 0` for TOKEN1/TOKEN2 price. `tokenDecimals > 0` for TOKEN2/TOKEN1 price.
      * Return value has 6 decimal precision if using TOKEN1/TOKEN2, and `tokenDecimals` if using TOKEN2/TOKEN1.
      * Returns 0 if Chainlink's price feed is broken or frozen.
@@ -126,107 +87,153 @@ library LibChainlinkOracle {
         uint256 lookback,
         bool isMillion
     ) internal view returns (uint256 price) {
-        // First, try to get current decimal precision:
-        uint8 decimals;
-        try IChainlinkAggregator(priceAggregatorAddress).decimals() returns (uint8 _decimals) {
-            // If call to Chainlink succeeds, record the current decimal precision
-            decimals = _decimals;
-        } catch {
-            // If call to Chainlink aggregator reverts, return a price of 0 indicating failure
+        (uint8 decimals, bool decOk) = _decimals(priceAggregatorAddress);
+        if (!decOk) return 0;
+
+        (uint80 roundId, int256 answer, uint256 timestamp) = _roundData(priceAggregatorAddress, 0);
+        if (roundId == 0) return 0;
+        if (checkForInvalidTimestampOrAnswer(timestamp, answer, block.timestamp, maxTimeout)) {
             return 0;
         }
 
-        // Secondly, try to get latest price data:
-        try IChainlinkAggregator(priceAggregatorAddress).latestRoundData() returns (
-            uint80 roundId,
-            int256 answer,
-            uint256 /* startedAt */,
-            uint256 timestamp,
-            uint80 /* answeredInRound */
-        ) {
-            // Check for an invalid roundId that is 0
-            if (roundId == 0) return 0;
-            if (checkForInvalidTimestampOrAnswer(timestamp, answer, block.timestamp, maxTimeout)) {
-                return 0;
+        if (tokenDecimals > 0 && isMillion) {
+            // if `isMillion` flag is enabled, return `MillionTOKEN2/TOKEN1` price
+            tokenDecimals += 6;
+        }
+        uint256 invScale = tokenDecimals > 0 ? 10 ** (tokenDecimals + decimals) : 0;
+
+        // Instantaneous read (`lookback == 0`) or last round was more than `lookback` ago.
+        if (timestamp <= block.timestamp - lookback) {
+            return
+                invScale > 0
+                    ? invScale / uint256(answer)
+                    : (uint256(answer) * PRECISION) / (10 ** decimals);
+        }
+
+        TwapVariables memory t;
+        t.endTimestamp = block.timestamp - lookback;
+        t.lastTimestamp = block.timestamp;
+        t.roundId = roundId;
+        t.phaseId = uint16(roundId >> 64);
+        // Loop through previous rounds and compute cumulative sum until
+        // a round at least `lookback` seconds ago is reached.
+        // Proxy round IDs are `(phaseId << 64) | aggregatorRoundId`; when walking past
+        // round 1 of a proxy phase, continue into `phaseId - 1` through the proxy itself
+        // within the same bounded step budget.
+        while (true) {
+            t.cumulativePrice +=
+                (invScale > 0 ? invScale / uint256(answer) : uint256(answer)) *
+                (t.lastTimestamp - (timestamp > t.endTimestamp ? timestamp : t.endTimestamp));
+            if (timestamp <= t.endTimestamp) break;
+            t.lastTimestamp = timestamp;
+            (answer, timestamp) = _stepToPreviousRound(priceAggregatorAddress, t, maxTimeout);
+            if (timestamp == 0) return 0;
+        }
+        return
+            invScale > 0
+                ? t.cumulativePrice / lookback
+                : (t.cumulativePrice * PRECISION) / (10 ** decimals) / lookback;
+    }
+
+    function _stepToPreviousRound(
+        address priceAggregatorAddress,
+        TwapVariables memory t,
+        uint256 maxTimeout
+    ) private view returns (int256 answer, uint256 timestamp) {
+        if (uint64(t.roundId) > 1) {
+            unchecked {
+                if (++t.steps > MAX_TWAP_ROUNDS) return (0, 0);
+                t.roundId -= 1;
             }
-
-            TwapVariables memory t;
-
-            t.endTimestamp = block.timestamp.sub(lookback);
-
-            if (isMillion) {
-                // if `isMillion` flag is enabled,
-                tokenDecimals = tokenDecimals + 6;
+            (, answer, timestamp) = _roundData(priceAggregatorAddress, t.roundId);
+            if (checkForInvalidTimestampOrAnswer(timestamp, answer, t.lastTimestamp, maxTimeout)) {
+                return (0, 0);
             }
-            // Check if last round was more than `lookback` ago.
-            if (timestamp <= t.endTimestamp) {
-                if (tokenDecimals > 0) {
-                    return uint256(10 ** (tokenDecimals + decimals)).div(uint256(answer));
-                } else {
-                    // Adjust to 6 decimal precision.
-                    return uint256(answer).mul(PRECISION).div(10 ** decimals);
-                }
+            return (answer, timestamp);
+        }
+
+        // Reached aggregator round 1; walk to the prior phase through the proxy itself
+        // (never calling `phaseAggregators(phaseId - 1)` directly, which reverts "No access"
+        // on Chainlink's AccessControlled aggregators).
+        if (t.phaseId <= 1) return (0, 0);
+        uint80 phasePrefix;
+        unchecked {
+            t.phaseId -= 1;
+            phasePrefix = uint80(t.phaseId) << 64;
+        }
+
+        // Unified exponential + binary search for the highest populated round in the prior phase.
+        // Capping exponential probe at `1 << 32` bounds search probes to <= 64 per phase boundary.
+        uint64 lo = 0;
+        uint64 hi = 0;
+        while (hi == 0 || lo + 1 < hi) {
+            uint64 probe;
+            unchecked {
+                if (++t.steps > MAX_TWAP_ROUNDS) return (0, 0);
+                probe = hi == 0 ? (lo == 0 ? 1 : lo << 1) : lo + ((hi - lo) >> 1);
+            }
+            (, int256 pAns, uint256 pTs) = _roundData(priceAggregatorAddress, phasePrefix | probe);
+            if (pTs == 0) {
+                if (lo == 0) return (0, 0);
+                hi = probe;
             } else {
-                t.lastTimestamp = block.timestamp;
-                // Loop through previous rounds and compute cumulative sum until
-                // a round at least `lookback` seconds ago is reached.
-                while (timestamp > t.endTimestamp) {
-                    // if token decimals is greater than 0, return the TOKEN2/TOKEN1 price instead (i.e invert the price).
-                    if (tokenDecimals > 0) {
-                        answer = int256((10 ** (tokenDecimals + decimals)) / (uint256(answer)));
-                    }
-                    t.cumulativePrice = t.cumulativePrice.add(
-                        uint256(answer).mul(t.lastTimestamp.sub(timestamp))
-                    );
-                    roundId -= 1;
-                    t.lastTimestamp = timestamp;
-                    (answer, timestamp) = getRoundData(
-                        IChainlinkAggregator(priceAggregatorAddress),
-                        roundId
-                    );
-                    if (
-                        checkForInvalidTimestampOrAnswer(
-                            timestamp,
-                            answer,
-                            t.lastTimestamp,
-                            maxTimeout
-                        )
-                    ) {
-                        return 0;
-                    }
-                }
-                if (tokenDecimals > 0) {
-                    answer = int256((10 ** (tokenDecimals + decimals)) / (uint256(answer)));
-                }
-                t.cumulativePrice = t.cumulativePrice.add(
-                    uint256(answer).mul(t.lastTimestamp.sub(t.endTimestamp))
-                );
-                if (tokenDecimals > 0) {
-                    price = t.cumulativePrice.div(lookback);
-                } else {
-                    price = t.cumulativePrice.mul(PRECISION).div(10 ** decimals).div(lookback);
+                // If the prior aggregator published at or after this phase's first round,
+                // aggregator histories overlapped and the confirmation handoff is ambiguous.
+                if (pTs >= t.lastTimestamp) return (0, 0);
+                lo = probe;
+                answer = pAns;
+                timestamp = pTs;
+                if (hi == 0 && probe >= (uint64(1) << 32)) return (0, 0);
+            }
+        }
+
+        if (checkForInvalidTimestampOrAnswer(timestamp, answer, t.lastTimestamp, maxTimeout)) {
+            return (0, 0);
+        }
+
+        t.roundId = phasePrefix | lo;
+    }
+
+    function _decimals(address agg) private view returns (uint8 dec, bool ok) {
+        bytes4 sel = IChainlinkAggregator.decimals.selector;
+        assembly {
+            mstore(0x00, sel)
+            let success := staticcall(gas(), agg, 0x00, 0x04, 0x00, 0x20)
+            if and(success, iszero(lt(returndatasize(), 0x20))) {
+                let word := mload(0x00)
+                if iszero(gt(word, 0xff)) {
+                    dec := word
+                    ok := 1
                 }
             }
-        } catch {
-            // If call to Chainlink aggregator reverts, return a price of 0 indicating failure
-            return 0;
         }
     }
 
-    function getRoundData(
-        IChainlinkAggregator priceAggregator,
-        uint80 roundId
-    ) private view returns (int256, uint256) {
-        try priceAggregator.getRoundData(roundId) returns (
-            uint80 /* roundId */,
-            int256 _answer,
-            uint256 /* startedAt */,
-            uint256 _timestamp,
-            uint80 /* answeredInRound */
-        ) {
-            return (_answer, _timestamp);
-        } catch {
-            return (-1, 0);
+    /// @dev Calls `latestRoundData()` when `queryRoundId == 0`, or `getRoundData(queryRoundId)` otherwise.
+    /// Returns `(0, 0, 0)` on revert, short return data, mismatched queried roundId, or malformed `uint80`.
+    function _roundData(
+        address agg,
+        uint80 queryRoundId
+    ) private view returns (uint80 roundId, int256 answer, uint256 updatedAt) {
+        bytes4 sel = queryRoundId == 0
+            ? IChainlinkAggregator.latestRoundData.selector
+            : IChainlinkAggregator.getRoundData.selector;
+        uint256 callSize = queryRoundId == 0 ? 0x04 : 0x24;
+        assembly {
+            let ptr := mload(0x40)
+            mstore(ptr, sel)
+            if queryRoundId {
+                mstore(add(ptr, 0x04), queryRoundId)
+            }
+            let success := staticcall(gas(), agg, ptr, callSize, ptr, 0xa0)
+            if and(success, iszero(lt(returndatasize(), 0xa0))) {
+                let r := mload(ptr)
+                if and(iszero(shr(80, r)), or(iszero(queryRoundId), eq(r, queryRoundId))) {
+                    roundId := r
+                    answer := mload(add(ptr, 0x20))
+                    updatedAt := mload(add(ptr, 0x60))
+                }
+            }
         }
     }
 
@@ -239,7 +246,7 @@ library LibChainlinkOracle {
         // Check for an invalid timeStamp that is 0, or in the future
         if (timestamp == 0 || timestamp > currentTimestamp) return true;
         // Check if Chainlink's price feed has timed out
-        if (currentTimestamp.sub(timestamp) > maxTimeout) return true;
+        if (currentTimestamp - timestamp > maxTimeout) return true;
         // Check for non-positive price
         if (answer <= 0) return true;
 

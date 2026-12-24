@@ -4,7 +4,12 @@
 pragma solidity ^0.8.20;
 pragma abicoder v2;
 
+import {C} from "contracts/C.sol";
 import "forge-std/Test.sol";
+
+import {AutoConvertAdminFacet} from "contracts/beanstalk/facets/silo/AutoConvertAdminFacet.sol";
+import {AutoConvertViewFacet} from "contracts/beanstalk/facets/silo/AutoConvertViewFacet.sol";
+import {LibAutoConvertFlowStorage as ChillStore} from "contracts/libraries/Convert/LibAutoConvertFlowStorage.sol";
 
 ////// Mocks //////
 import {MockToken} from "contracts/mocks/MockToken.sol";
@@ -19,9 +24,6 @@ import {DepotDeployer} from "test/foundry/utils/DepotDeployer.sol";
 import {OracleDeployer} from "test/foundry/utils/OracleDeployer.sol";
 import {ShipmentDeployer} from "test/foundry/utils/ShipmentDeployer.sol";
 import {IWell, IERC20} from "contracts/interfaces/basin/IWell.sol";
-import {C} from "contracts/C.sol";
-import {LibAppStorage} from "contracts/libraries/LibAppStorage.sol";
-import {AppStorage} from "contracts/beanstalk/storage/AppStorage.sol";
 
 ///// COMMON IMPORTED LIBRARIES //////
 import {LibTransfer} from "contracts/libraries/Token/LibTransfer.sol";
@@ -31,7 +33,6 @@ import {LibConvertData} from "contracts/libraries/Convert/LibConvertData.sol";
 import {Pipeline} from "contracts/pipeline/Pipeline.sol";
 
 // OTHER INTERFACES //
-import {IUSDC} from "contracts/interfaces/IUSDC.sol";
 
 /**
  * @title TestHelper
@@ -45,10 +46,45 @@ contract TestHelper is
     OracleDeployer,
     ShipmentDeployer
 {
+    /// @dev Queue, sizing and execution fixtures start in a qualified cycle. Flow integration
+    /// tests deliberately do not call this: they earn qualification from real observations.
+    /// Call under the administrator prank, after configuring the Auto Convert cycle and basket.
+    function _enableAndQualifyChillFixture() internal {
+        if (!AutoConvertViewFacet(BEANSTALK).getAutoConvertFlowState().enabled) {
+            AutoConvertAdminFacet(BEANSTALK).enableAutoConvertFlow(
+                ChillStore.PriceAggregation.QuoteLiquidityWeighted
+            );
+        }
+        // Counter metadata follows the namespace header and eligibility slots.
+        bytes32 metadata = bytes32(uint256(keccak256("pinto.auto.convert.initial.flow.v1")) + 1);
+        uint256 value = uint256(vm.load(BEANSTALK, metadata));
+        vm.store(BEANSTALK, metadata, bytes32(value | (uint256(1) << 104) | (uint256(1) << 112)));
+    }
+
     Pipeline pipeline;
 
     MockToken bean = MockToken(BEAN);
     MockSeasonFacet season = MockSeasonFacet(BEANSTALK);
+
+    /// @dev Isolate a fixture's Well whitelist explicitly now that Auto Convert has
+    /// no separate pool roster. Preserve unrelated Silo and LP status in these mocks.
+    function _useAutoConvertWhitelist(address[] memory wells) internal {
+        IMockFBeanstalk.WhitelistStatus[] memory statuses = bs.getWhitelistStatuses();
+        for (uint256 i; i < statuses.length; ++i) {
+            bool included;
+            for (uint256 j; j < wells.length; ++j)
+                if (statuses[i].token == wells[j]) included = true;
+            if (statuses[i].isWhitelistedWell != included) {
+                bs.updateWhitelistStatus(
+                    statuses[i].token,
+                    statuses[i].isWhitelisted,
+                    statuses[i].isWhitelistedLp,
+                    included,
+                    statuses[i].isSoppable
+                );
+            }
+        }
+    }
 
     // ideally, timestamp should be set to 1_000_000.
     // however, beanstalk rounds down to the nearest hour.
@@ -450,12 +486,12 @@ contract TestHelper is
                 // get chainlink oracle for tokenInWell
                 chainlinkOracle = bs.getOracleImplementationForToken(tokenInWell).target;
 
-                updateForkedChainlinkOracle(chainlinkOracle, tokenInWell);
+                updateForkedChainlinkOracle(chainlinkOracle);
             }
         }
     }
 
-    function updateForkedChainlinkOracle(address chainlinkOracle, address tokenInWell) internal {
+    function updateForkedChainlinkOracle(address chainlinkOracle) internal {
         // save latest answer
         (, int256 answer, , , ) = MockChainlinkAggregator(chainlinkOracle).latestRoundData();
         uint8 decimals = MockChainlinkAggregator(chainlinkOracle).decimals();
@@ -505,6 +541,23 @@ contract TestHelper is
         }
         well.shift(tokenOut, 0, users[1]);
         well.shift(tokenOut, 0, users[1]);
+    }
+
+    /// @dev Has the Pump of a Well report its reserves from now on, whatever happens to the Well, as the
+    /// MultiFlowPump does within a block. The mock Pump follows the Well in the same block.
+    function freezePump(address well) internal {
+        address pump = IWell(well).pumps()[0].target;
+        bytes memory reserves = abi.encode(IWell(well).getReserves());
+        vm.mockCall(
+            pump,
+            abi.encodeWithSignature("readCappedReserves(address,bytes)", well),
+            reserves
+        );
+        vm.mockCall(
+            pump,
+            abi.encodeWithSignature("readInstantaneousReserves(address,bytes)", well),
+            reserves
+        );
     }
 
     //////////////// CONVERT HELPERS /////////////////
@@ -560,6 +613,12 @@ contract TestHelper is
         // call sunrise twice to end the germination process.
         bs.siloSunrise(0);
         bs.siloSunrise(0);
+    }
+
+    /// @notice Passes the Seasons after which a Deposit has at least twice the Grown Stalk that any token needs
+    /// to not germinate. Only then does a Convert of it count in full for the Convert Capacity.
+    function growStalk() public {
+        for (uint256 i; i < 4; ++i) bs.siloSunrise(0);
     }
 
     /**
@@ -638,28 +697,6 @@ contract TestHelper is
     function warpToNextSeasonAndUpdateOracles() internal noGasMetering {
         warpToNextSeasonTimestamp();
         updateAllChainlinkOraclesWithPreviousData();
-    }
-
-    function mintBaseUSDCToAddress(address to, uint256 amount) internal {
-        vm.prank(USDC_MINTER_BASE);
-        IUSDC(USDC_BASE).mint(to, amount);
-    }
-
-    function addNonPintoLiquidityToWell(
-        address well,
-        uint256 amount,
-        address user,
-        address nonPintoToken
-    ) internal {
-        // erc20 approve
-        vm.prank(user);
-        IERC20(nonPintoToken).approve(well, type(uint256).max);
-        // deposit into well
-        uint256[] memory tokenAmountsIn = new uint256[](2);
-        tokenAmountsIn[0] = 0;
-        tokenAmountsIn[1] = amount;
-        vm.prank(user);
-        IWell(well).addLiquidity(tokenAmountsIn, 0, user, type(uint256).max);
     }
 
     /**
@@ -929,15 +966,6 @@ contract TestHelper is
         uint256 nonBeanReserves,
         bool isUSDC
     ) public {
-        // Get the bean token and the non-bean token in the well
-        address beanToken = bs.getBeanToken();
-        (address tokenInWell, ) = bs.getNonBeanTokenAndIndexFromWell(well);
-
-        // Get the tokens array to find indices
-        IERC20[] memory tokens = IWell(well).tokens();
-        uint256 beanIndex = bs.getBeanIndex(tokens);
-        uint256 ethIndex = beanIndex == 1 ? 0 : 1;
-
         // ETH price is assumed to be $1000 in our tests
         uint256 nonBeanPriceInUsd = 1000e6;
         if (isUSDC) {
