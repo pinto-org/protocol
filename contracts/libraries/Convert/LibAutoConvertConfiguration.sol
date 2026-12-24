@@ -13,7 +13,8 @@ import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 /// @dev Shared fingerprinting without a deployment-link cycle between scheduling and planning.
 library LibAutoConvertConfiguration {
     /// @dev Transient Sunrise memo: base holds the entry count, base + 1 + i the i-th Well.
-    bytes32 private constant CACHE = bytes32(uint256(keccak256("pinto.autoConvert.configurationHashCache")) - 1);
+    bytes32 private constant CACHE =
+        bytes32(uint256(keccak256("pinto.autoConvert.configurationHashCache")) - 1);
 
     struct Definition {
         IERC20[] tokens;
@@ -32,7 +33,9 @@ library LibAutoConvertConfiguration {
         for (uint256 i; i < wells.length; ++i) {
             bytes32 slot = keccak256(abi.encode(CURVE_HINT, wells[i]));
             uint256 hint;
-            assembly ("memory-safe") { hint := tload(slot) }
+            assembly ("memory-safe") {
+                hint := tload(slot)
+            }
             if (hint != CHEAP_CP2) ++count;
         }
     }
@@ -45,7 +48,7 @@ library LibAutoConvertConfiguration {
         assembly ("memory-safe") {
             hash := tload(slot)
         }
-        if (hash == bytes32(0)) (hash,) = _configurationHash(well);
+        if (hash == bytes32(0)) (hash, ) = _configurationHash(well);
     }
 
     /// @notice Memoize fingerprints for the rest of this Sunrise.
@@ -139,7 +142,8 @@ library LibAutoConvertConfiguration {
         bytes32 implementationCodeHash = _implementationCodeHash(well, d.aquifer);
         bytes32 definitionHash = keccak256(
             abi.encode(
-                keccak256(abi.encode(d.tokens, d.wellFunction, d.pumps, d.wellData, d.aquifer)), feeConfigurationHash
+                keccak256(abi.encode(d.tokens, d.wellFunction, d.pumps, d.wellData, d.aquifer)),
+                feeConfigurationHash
             )
         );
         bytes32 curveCodeHash = d.wellFunction.target.codehash;
@@ -155,8 +159,9 @@ library LibAutoConvertConfiguration {
             )
         );
         hash = keccak256(abi.encode(block.chainid, well, definitionHash, componentCodeHash));
-        hint = d.wellFunction.data.length == 0
-            && (curveCodeHash == Curve.CP2_RUNTIME_HASH || curveCodeHash == Curve.PRODUCTION_CP2_RUNTIME_HASH)
+        hint = d.wellFunction.data.length == 0 &&
+            (curveCodeHash == Curve.CP2_RUNTIME_HASH ||
+                curveCodeHash == Curve.PRODUCTION_CP2_RUNTIME_HASH)
             ? CHEAP_CP2
             : EXPENSIVE;
     }
@@ -167,11 +172,17 @@ library LibAutoConvertConfiguration {
         IERC20 token = IPintoFeeWell(well).pintoToken();
         uint256 swapFee = IPintoFeeWell(well).swapFeeBps();
         IPintoFeeSettings settings = IPintoFeeWell(well).feeSettings();
-        return keccak256(
-            abi.encode(
-                protocol, token, swapFee, address(settings), address(settings).codehash, settings.versionForWell(well)
-            )
-        );
+        return
+            keccak256(
+                abi.encode(
+                    protocol,
+                    token,
+                    swapFee,
+                    address(settings),
+                    address(settings).codehash,
+                    settings.versionForWell(well)
+                )
+            );
     }
 
     function _implementationCodeHash(address well, address aquifer) private view returns (bytes32) {
@@ -180,15 +191,16 @@ library LibAutoConvertConfiguration {
         address feeWellImplementation = proxyImplementation == address(0)
             ? aquiferImplementation
             : IAquifer(aquifer).wellImplementation(proxyImplementation);
-        return keccak256(
-            abi.encode(
-                aquiferImplementation,
-                aquiferImplementation.codehash,
-                proxyImplementation,
-                proxyImplementation.codehash,
-                feeWellImplementation,
-                feeWellImplementation.codehash
-            )
-        );
+        return
+            keccak256(
+                abi.encode(
+                    aquiferImplementation,
+                    aquiferImplementation.codehash,
+                    proxyImplementation,
+                    proxyImplementation.codehash,
+                    feeWellImplementation,
+                    feeWellImplementation.codehash
+                )
+            );
     }
 }

@@ -103,7 +103,10 @@ contract InitBase200msPumpCaps {
         for (uint256 i; i < len; ++i) {
             address well = wells[i];
             // LibAutoConvertPools.contains checks the Silo whitelisted-Well list.
-            require(LibAutoConvertPools.contains(well), "InitBase200msPumpCaps: not whitelisted well");
+            require(
+                LibAutoConvertPools.contains(well),
+                "InitBase200msPumpCaps: not whitelisted well"
+            );
             for (uint256 j; j < i; ++j) {
                 require(wells[j] != well, "InitBase200msPumpCaps: duplicate well");
             }
@@ -233,7 +236,9 @@ contract InitBase200msPumpCaps {
         );
         IWell(well).sync(address(this), 0);
         bytes32 persistedCumulativeHash = keccak256(
-            abi.encode(ILastCumulativePump(pumpTarget).readLastCumulativeReserves(well, oldPumpData))
+            abi.encode(
+                ILastCumulativePump(pumpTarget).readLastCumulativeReserves(well, oldPumpData)
+            )
         );
         require(
             persistedCumulativeHash == expectedCumulativeHash,
@@ -241,10 +246,15 @@ contract InitBase200msPumpCaps {
         );
     }
 
-    function _decodeAndValidateLegacyAlpha(bytes memory data) internal pure returns (bytes16 alpha) {
+    function _decodeAndValidateLegacyAlpha(
+        bytes memory data
+    ) internal pure returns (bytes16 alpha) {
         uint256 oldCapInterval;
         CapReservesParameters memory oldCrp;
-        (alpha, oldCapInterval, oldCrp) = abi.decode(data, (bytes16, uint256, CapReservesParameters));
+        (alpha, oldCapInterval, oldCrp) = abi.decode(
+            data,
+            (bytes16, uint256, CapReservesParameters)
+        );
         require(
             oldCapInterval == OLD_CAP_INTERVAL &&
                 oldCrp.maxLpSupplyIncrease == OLD_CAP_25_PCT &&

@@ -349,11 +349,7 @@ library LibFlood {
             } else {
                 previousPPR = s.sys.sop.sops[a.lastSop][well];
             }
-            uint256 lastRainPPR = LibSilo.effectiveLastRainPlentyPerRoot(
-                account,
-                a.lastRain,
-                well
-            );
+            uint256 lastRainPPR = LibSilo.effectiveLastRainPlentyPerRoot(account, a.lastRain, well);
 
             // If there has been a SOP duing the rain sesssion since last update, process SOP.
             if (lastRainPPR > previousPPR) {

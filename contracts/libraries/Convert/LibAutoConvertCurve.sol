@@ -115,9 +115,7 @@ library LibAutoConvertCurve {
         ok = true;
     }
 
-    function _tryTwoTokens(
-        address well
-    ) private view returns (address t0, address t1, bool ok) {
+    function _tryTwoTokens(address well) private view returns (address t0, address t1, bool ok) {
         (bool callOk, bytes memory ret) = _boundedStaticCall(
             well,
             abi.encodeWithSelector(IWell.tokens.selector),
@@ -160,14 +158,7 @@ library LibAutoConvertCurve {
         uint256 maxRetBytes
     ) private view returns (bool ok, bytes memory ret) {
         assembly {
-            let success := staticcall(
-                gasLimit,
-                target,
-                add(callData, 0x20),
-                mload(callData),
-                0,
-                0
-            )
+            let success := staticcall(gasLimit, target, add(callData, 0x20), mload(callData), 0, 0)
             let size := returndatasize()
             if and(success, iszero(gt(size, maxRetBytes))) {
                 ok := 1

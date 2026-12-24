@@ -103,7 +103,10 @@ library LibAutoConvertSunrise {
         return window(used, 0);
     }
 
-    function window(uint256 used, uint256 expensiveWells) internal pure returns (uint256 units, uint256 allowance) {
+    function window(
+        uint256 used,
+        uint256 expensiveWells
+    ) internal pure returns (uint256 units, uint256 allowance) {
         require(expensiveWells <= AUTO_CONVERT_MAX_WELLS, "AutoConvert: too many Wells");
         uint256 surcharge = expensiveWells * EXPENSIVE_WELL_GAS;
         uint256 base = CHILD_BASE_GAS + surcharge;

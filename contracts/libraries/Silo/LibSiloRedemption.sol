@@ -286,9 +286,7 @@ library LibSiloRedemption {
         ok = priceWad != 0;
     }
 
-    function _tryGetReserves(
-        address well
-    ) private view returns (uint256 r0, uint256 r1, bool ok) {
+    function _tryGetReserves(address well) private view returns (uint256 r0, uint256 r1, bool ok) {
         (bool callOk, bytes memory ret) = _boundedStaticCall(
             well,
             abi.encodeWithSelector(IWell.getReserves.selector),
@@ -380,14 +378,7 @@ library LibSiloRedemption {
         uint256 maxRetBytes
     ) private view returns (bool ok, bytes memory ret) {
         assembly {
-            let success := staticcall(
-                gasLimit,
-                target,
-                add(callData, 0x20),
-                mload(callData),
-                0,
-                0
-            )
+            let success := staticcall(gasLimit, target, add(callData, 0x20), mload(callData), 0, 0)
             let size := returndatasize()
             if and(success, iszero(gt(size, maxRetBytes))) {
                 ok := 1
