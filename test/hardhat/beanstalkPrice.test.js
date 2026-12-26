@@ -29,7 +29,10 @@ describe.skip("BeanstalkPrice", function () {
     await impersonateBeanWstethWell();
     this.beanEthWell = await ethers.getContractAt("IWell", BEAN_ETH_WELL);
     this.beanWstethWell = await ethers.getContractAt("IWell", BEAN_WSTETH_WELL);
-    this.wellToken = await ethers.getContractAt("IERC20", BEAN_ETH_WELL);
+    this.wellToken = await ethers.getContractAt(
+      "@openzeppelin/contracts/token/ERC20/IERC20.sol:IERC20",
+      BEAN_ETH_WELL
+    );
     bean = await ethers.getContractAt("MockToken", BEAN);
     await bean.mint(user.address, to6("10000000000"));
     await bean.mint(ownerAddress, to6("1000000000"));

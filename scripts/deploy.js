@@ -9,6 +9,7 @@ const {
   WSTETH_ETH_UNIV3_01_POOL
 } = require("../test/hardhat/utils/constants.js");
 const diamond = require("./diamond.js");
+const { getFacetData } = require("./deployment/facets");
 const {
   impersonateBean,
   impersonateWeth,
@@ -62,21 +63,30 @@ async function main(
   let receipt;
 
   // Deploy all facets and external libraries.
-  [facets, libraryNames, facetLibraries, linkedLibraries] = await getFacetData();
-  let facetsAndNames = await deployFacets(
+  const deployedLibraries = {};
+  const deployedFacets = await diamond.deployFacetsAndLibraries({
+    ...(await getFacetData(hre.artifacts, { mock })),
+    account: accounts[0],
     verbose,
-    mock,
-    facets,
-    libraryNames,
-    facetLibraries,
-    linkedLibraries,
-    totalGasUsed
-  );
+    deployedLibraries
+  });
+  const facetsAndNames = Object.entries(deployedFacets);
 
   // Fetch init diamond contract
   const initDiamondArg = mock
     ? "contracts/mocks/newMockInitDiamond.sol:MockInitDiamond"
     : "contracts/beanstalk/init/newInitDiamond.sol:InitDiamond";
+
+  // The init diamond links the same external libraries the facets do (e.g. LibAutoConvertPools).
+  const initDiamondLibraries = {};
+  const initLinks = (await hre.artifacts.readArtifact(initDiamondArg)).linkReferences;
+  for (const [source, libraries] of Object.entries(initLinks)) {
+    for (const name of Object.keys(libraries)) {
+      const library = deployedLibraries[`${source}:${name}`];
+      if (!library) throw new Error(`${initDiamondArg} links ${name}, which no facet deployed`);
+      initDiamondLibraries[`${source}:${name}`] = library.address;
+    }
+  }
 
   // Impersonate various contracts that beanstalk interacts with.
   // These should be impersonated on a fresh network state.
@@ -108,6 +118,7 @@ async function main(
   const [beanstalkDiamond, diamondCut] = await diamond.deploy({
     diamondName: "BeanstalkDiamond",
     initDiamond: initDiamondArg,
+    initDiamondLibraries,
     facets: facetsAndNames,
     owner: account,
     args: [],
@@ -138,182 +149,6 @@ async function main(
     beanstalkDiamond: beanstalkDiamond,
     basinComponents: basinComponents
   };
-}
-
-// Deploy all facets and libraries.
-// if mock is enabled, deploy "Mock" versions of the facets.
-async function deployFacets(
-  verbose,
-  mock,
-  facets,
-  libraryNames = [],
-  facetLibraries = {},
-  linkedLibraries = {},
-  totalGasUsed
-) {
-  const instancesAndNames = [];
-  const libraries = {};
-
-  for (const name of libraryNames) {
-    if (verbose) console.log(`Deploying: ${name}`);
-    let libraryFactory;
-    if (linkedLibraries[name]) {
-      let linkedLibrary = Object.keys(libraries).reduce((acc, val) => {
-        if (linkedLibraries[name].includes(val)) acc[val] = libraries[val];
-        return acc;
-      }, {});
-      libraryFactory = await ethers.getContractFactory(name, {
-        libraries: linkedLibrary
-      });
-    } else {
-      libraryFactory = await ethers.getContractFactory(name);
-    }
-    libraryFactory = await libraryFactory.deploy();
-    await libraryFactory.deployed();
-    const receipt = await libraryFactory.deployTransaction.wait();
-    if (verbose) console.log(`${name} deploy gas used: ` + strDisplay(receipt.gasUsed));
-    if (verbose) console.log(`Deployed at ${libraryFactory.address}`);
-    libraries[name] = libraryFactory.address;
-  }
-
-  for (let facet of facets) {
-    let constructorArgs = [];
-    if (Array.isArray(facet)) {
-      [facet, constructorArgs] = facet;
-    }
-    let factory;
-    // if mocks are enabled, and if the facet has an extenral library,
-    // append "Mock" to the facet name when deploying, and run a try/catch.
-    if (mock && facetLibraries[facet] !== undefined) {
-      let facetLibrary = Object.keys(libraries).reduce((acc, val) => {
-        if (facetLibraries[facet].includes(val)) acc[val] = libraries[val];
-        return acc;
-      }, {});
-      try {
-        mockFacet = "Mock" + facet;
-        factory = await ethers.getContractFactory(mockFacet, {
-          libraries: facetLibrary
-        });
-        facet = mockFacet;
-      } catch (e) {
-        factory = await ethers.getContractFactory(facet, {
-          libraries: facetLibrary
-        });
-      }
-    } else if (facetLibraries[facet] !== undefined) {
-      let facetLibrary = Object.keys(libraries).reduce((acc, val) => {
-        if (facetLibraries[facet].includes(val)) acc[val] = libraries[val];
-        return acc;
-      }, {});
-      factory = await ethers.getContractFactory(facet, {
-        libraries: facetLibrary
-      });
-    } else {
-      // if mock is enabled, append "Mock" to the facet name, and run a try/catch.
-      if (mock) {
-        try {
-          mockFacet = "Mock" + facet;
-          factory = await ethers.getContractFactory(mockFacet);
-          facet = mockFacet;
-        } catch (e) {
-          factory = await ethers.getContractFactory(facet);
-        }
-      } else {
-        factory = await ethers.getContractFactory(facet);
-      }
-    }
-    const facetInstance = await factory.deploy(...constructorArgs);
-    await facetInstance.deployed();
-    const tx = facetInstance.deployTransaction;
-    const receipt = await tx.wait();
-    if (verbose) console.log(`${facet} deploy gas used: ` + strDisplay(receipt.gasUsed));
-    totalGasUsed = totalGasUsed.add(receipt.gasUsed);
-    instancesAndNames.push([facet, facetInstance]);
-  }
-  return instancesAndNames;
-}
-
-async function getFacetData() {
-  // if new facets are added to beanstalk,
-  // append them here.
-  // "Mock" versions are automatically detected,
-  // if mocks are enabled (make sure to append "Mock" to the facet name).
-  facets = [
-    "BDVFacet",
-    "ApprovalFacet",
-    "ConvertGettersFacet",
-    "FarmFacet",
-    "PauseFacet",
-    "DepotFacet",
-    "SeasonGettersFacet",
-    "GaugeGettersFacet",
-    "OwnershipFacet",
-    "TokenFacet",
-    "TokenSupportFacet",
-    "MetadataFacet",
-    "GaugeFacet",
-    "SiloGettersFacet",
-    "LiquidityWeightFacet",
-    "ConvertFacet",
-    "ConvertBatchFacet",
-    "FieldFacet",
-    "MarketplaceFacet",
-    "MarketplaceBatchFacet",
-    "SeasonFacet",
-    "SiloFacet",
-    "WhitelistFacet",
-    "TractorFacet",
-    "PipelineConvertFacet",
-    "ClaimFacet",
-    "OracleFacet"
-  ];
-
-  // A list of public libraries that need to be deployed separately.
-  libraryNames = [
-    "LibTokenSilo",
-    "LibSeedGauge",
-    "LibIncentive",
-    "LibConvert",
-    "LibWellMinting",
-    "LibGerminate",
-    "LibPipelineConvert",
-    "LibSilo",
-    "LibShipping",
-    "LibFlood",
-    "LibTokenSilo",
-    "LibEvaluate",
-    "LibWeather"
-  ];
-
-  // A mapping of facet to public library names that will be linked to it.
-  // MockFacets will be deployed with the same public libraries.
-  facetLibraries = {
-    SeasonFacet: [
-      "LibSeedGauge",
-      "LibIncentive",
-      "LibWellMinting",
-      "LibGerminate",
-      "LibShipping",
-      "LibFlood",
-      "LibEvaluate",
-      "LibWeather"
-    ],
-    ConvertFacet: ["LibConvert", "LibPipelineConvert", "LibSilo", "LibTokenSilo"],
-    ConvertBatchFacet: ["LibConvert", "LibPipelineConvert", "LibSilo"],
-    PipelineConvertFacet: ["LibConvert", "LibPipelineConvert", "LibSilo"],
-    SeasonGettersFacet: ["LibWellMinting"],
-    SiloFacet: ["LibSilo", "LibTokenSilo"],
-    ClaimFacet: ["LibSilo", "LibTokenSilo"]
-  };
-
-  // A mapping of external libraries to external libraries that need to be linked.
-  // note: if a library depends on another library, the dependency will need to come
-  // before itself in `libraryNames`
-  libraryLinks = {
-    LibConvert: ["LibTokenSilo"]
-  };
-
-  return [facets, libraryNames, facetLibraries, libraryLinks];
 }
 
 /**

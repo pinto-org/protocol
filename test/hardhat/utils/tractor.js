@@ -1,4 +1,4 @@
-const { ethers } = require("hardhat");
+const { artifacts, ethers } = require("hardhat");
 
 const { EXTERNAL, INTERNAL } = require("./balances.js");
 const { BEAN, ZERO_ADDRESS, BEANSTALK, BEAN_ETH_WELL } = require("./constants.js");
@@ -49,39 +49,21 @@ const initContracts = async () => {
   console.log("Junction deployed to:", junctionAddr);
 };
 
-// TODO clean up use of interfaces. Clearly this is not how hardhat wants to be used.
 const convertFacetInterface = new ethers.utils.Interface([
   "function convert(bytes convertData, int96[] stems, uint256[] amounts) returns (int96 toStem, uint256 fromAmount, uint256 toAmount, uint256 fromBdv, uint256 toBdv)"
 ]);
-// Interfaces needed to encode calldata.
-const farmFacetInterface = async () => (await ethers.getContractFactory("FarmFacet")).interface;
-const tokenFacetInterface = async () => (await ethers.getContractFactory("TokenFacet")).interface;
-const siloFacetInterface = async () =>
-  (
-    await ethers.getContractFactory("SiloFacet", {
-      libraries: {
-        LibSilo: (await (await ethers.getContractFactory("LibSilo")).deploy()).address,
-        LibTokenSilo: (await (await ethers.getContractFactory("LibTokenSilo")).deploy()).address
-      }
-    })
-  ).interface;
-const claimFacetInterface = async () =>
-  (
-    await ethers.getContractFactory("ClaimFacet", {
-      libraries: {
-        LibSilo: (await (await ethers.getContractFactory("LibSilo")).deploy()).address,
-        LibTokenSilo: (await (await ethers.getContractFactory("LibTokenSilo")).deploy()).address
-      }
-    })
-  ).interface;
-
-const siloGettersFacetInterface = async () =>
-  (await ethers.getContractFactory("SiloGettersFacet")).interface;
-// const convertFacetInterface = async () => (await ethers.getContractFactory("ConvertFacet")).interface;
-const junctionInterface = async () => (await ethers.getContractFactory("Junction")).interface;
-const pipelineInterface = async () => (await ethers.getContractFactory("Pipeline")).interface;
-const tractorFacetInterface = async () =>
-  (await ethers.getContractFactory("TractorFacet")).interface;
+// Calldata encoding only needs the compiled ABI, never linked bytecode or a
+// deployment. Keep this independent of each facet's transitive library graph.
+const contractInterface = async (name) =>
+  new ethers.utils.Interface((await artifacts.readArtifact(name)).abi);
+const farmFacetInterface = () => contractInterface("FarmFacet");
+const tokenFacetInterface = () => contractInterface("TokenFacet");
+const siloFacetInterface = () => contractInterface("SiloFacet");
+const claimFacetInterface = () => contractInterface("ClaimFacet");
+const siloGettersFacetInterface = () => contractInterface("SiloGettersFacet");
+const junctionInterface = () => contractInterface("Junction");
+const pipelineInterface = () => contractInterface("Pipeline");
+const tractorFacetInterface = () => contractInterface("TractorFacet");
 
 // Need to actually execute the logic in Drafter pure functions.
 // TODO replace Drafter contract with TS SDK drafter.
