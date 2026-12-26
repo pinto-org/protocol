@@ -63,7 +63,10 @@ describe("Tractor", function () {
 
     this.well = await ethers.getContractAt("IWell", BEAN_ETH_WELL);
 
-    this.wellToken = await ethers.getContractAt("IERC20", BEAN_ETH_WELL);
+    this.wellToken = await ethers.getContractAt(
+      "@openzeppelin/contracts/token/ERC20/IERC20.sol:IERC20",
+      BEAN_ETH_WELL
+    );
 
     await this.wellToken.connect(owner).approve(this.diamond.address, ethers.constants.MaxUint256);
     await bean.connect(owner).approve(this.diamond.address, ethers.constants.MaxUint256);
@@ -216,6 +219,19 @@ describe("Tractor", function () {
   });
 
   describe("Run Tractor", function () {
+    it("drafts Silo and Claim calls without deploying libraries", async function () {
+      const before = await owner.getTransactionCount();
+      for (const draft of [
+        () => draftDepositInternalBeanBalance(to6("10")),
+        () => draftMow(to6("1")),
+        () => draftPlant(to6("1"))
+      ]) {
+        const [calls] = await draft();
+        expect(calls.length).to.be.greaterThan(0);
+      }
+      expect(await owner.getTransactionCount()).to.equal(before);
+    });
+
     it("Deposit Publisher Internal Beans", async function () {
       [advancedFarmCalls, this.blueprint.operatorPasteInstrs] =
         await draftDepositInternalBeanBalance(to6("10"));

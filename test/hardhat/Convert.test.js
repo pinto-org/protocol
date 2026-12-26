@@ -527,56 +527,29 @@ describe("Convert", function () {
         this.newSiloToken.address,
         mockBeanstalk.interface.getSighash("newMockBDVIncrease()")
       );
-      currentBdv = await mockBeanstalk.newMockBDVIncrease();
-
-      // ----------------------- CONVERT ------------------------
-      this.result = await mockBeanstalk.connect(user2).convert(
-        // CALLDATA
-        // amount, token ,account
-        ConvertEncoder.convertAntiLambdaToLambda("100", this.newSiloToken.address, userAddress),
-        // STEMS []
-        [this.stem],
-        // AMOUNTS []
-        ["100"]
-      );
-      this.newStem = 2181819;
     });
 
-    it("Correctly updates deposit stats", async function () {
-      let deposit = await mockBeanstalk.getDeposit(
+    it("Reverts, since anyone can convert the deposit", async function () {
+      // ----------------------- CONVERT ------------------------
+      await expect(
+        mockBeanstalk.connect(user2).convert(
+          // CALLDATA
+          // amount, token ,account
+          ConvertEncoder.convertAntiLambdaToLambda("100", this.newSiloToken.address, userAddress),
+          // STEMS []
+          [this.stem],
+          // AMOUNTS []
+          ["100"]
+        )
+      ).to.be.revertedWith("Convert: BDV increased.");
+
+      const deposit = await mockBeanstalk.getDeposit(
         userAddress,
         this.newSiloToken.address,
-        this.newStem
+        this.stem
       );
       expect(deposit[0]).to.eq("100"); // deposit[0] = amount of tokens
-      expect(deposit[1]).to.eq("1100000"); // deposit[1] = bdv
-    });
-
-    it("Correctly updates totals", async function () {
-      expect(await mockBeanstalk.getTotalDeposited(this.newSiloToken.address)).to.equal("100");
-      expect(await mockBeanstalk.getTotalDepositedBdv(this.newSiloToken.address)).to.eq("1100000");
-      // 100000 stalk added = 1 stalk/bdv for newSiloToken * 100000 bdv added from convert
-      expect(await mockBeanstalk.totalStalk()).to.equal(to6("5100100"));
-    });
-
-    it("Emits events", async function () {
-      await expect(this.result)
-        .to.emit(mockBeanstalk, "RemoveDeposits")
-        .withArgs(userAddress, this.newSiloToken.address, [this.stem], ["100"], "100", ["1000000"]);
-      await expect(this.result)
-        .to.emit(beanstalk, "AddDeposit")
-        .withArgs(userAddress, this.newSiloToken.address, this.newStem, "100", "1100000"); // last param = updated bdv
-      await expect(this.result)
-        .to.emit(mockBeanstalk, "Convert")
-        .withArgs(
-          userAddress,
-          this.newSiloToken.address,
-          this.newSiloToken.address,
-          "100",
-          "100",
-          "1000000",
-          "1100000"
-        );
+      expect(deposit[1]).to.eq("1000000"); // deposit[1] = bdv
     });
   });
 
