@@ -12,15 +12,14 @@ Security vulnerabilities should be reported privately to protect users and give 
 
 ### How to Report
 
-**Primary Method - Immunefi Bug Bounty Program**:
+**Primary Method - Sherlock Bug Bounty Program**:
 
-🔗 **[Submit via Immunefi](https://immunefi.com/bug-bounty/pinto/information/)**
+🔗 **[Submit via Sherlock](https://app.sherlock.xyz/bug-bounties/d4266938-3218-4e50-bde6-767df7681510)**
 
-We strongly recommend submitting vulnerabilities through our official Immunefi bug bounty program for:
-- Streamlined submission process
+We strongly recommend submitting vulnerabilities through our official Sherlock bug bounty program for:
+- Structured submission process
 - Clear reward structure and payment terms
-- Professional mediation and support
-- Fast-tracked review and response
+- Mediation if a reward is disputed
 
 **Alternative - Direct Email**: [frijo@pintofarm.org](mailto:frijo@pintofarm.org)
 
@@ -106,24 +105,21 @@ We are committed to timely responses:
 
 ## Bug Bounty Program
 
-### Immunefi Program
+### Sherlock Program
 
-Pinto Protocol maintains an active bug bounty program through Immunefi:
+Pinto Protocol maintains an active bug bounty program through Sherlock:
 
-🔗 **[View Full Program Details on Immunefi](https://immunefi.com/bug-bounty/pinto/information/)**
+🔗 **[View Full Program Details on Sherlock](https://app.sherlock.xyz/bug-bounties/d4266938-3218-4e50-bde6-767df7681510)**
 
-The Immunefi platform provides:
-- **Professional mediation** between researchers and the protocol team
-- **Clear reward structures** with transparent payout terms
-- **Standardized submission** process and templates
-- **Tracked response times** and status updates
-- **Secure communication** channels for sensitive disclosures
+The program page lists the current scope, severity tiers, rewards, payment terms and submission instructions. Sherlock mediates disputes about rewards.
+
+The program moved to Sherlock from Immunefi, which no longer accepts reports for Pinto.
 
 ### Rewards Overview
 
-Reward amounts are determined based on severity and impact according to the [Immunefi Vulnerability Severity Classification System](https://immunefi.com/immunefi-vulnerability-severity-classification-system-v2-3/):
+Reward amounts are determined based on severity tier, funds at risk and feasibility, as defined on the program page.
 
-**Note**: All reward amounts and final determinations are managed through the Immunefi platform. See the [official program page](https://immunefi.com/bug-bounty/pinto/information/) for the most current reward information.
+**Note**: See the [official program page](https://app.sherlock.xyz/bug-bounties/d4266938-3218-4e50-bde6-767df7681510) for the most current reward information.
 
 ### Out of Scope
 
@@ -139,20 +135,20 @@ Reward amounts are determined based on severity and impact according to the [Imm
 - Attacks requiring majority governance control
 - Public knowledge or already reported vulnerabilities
 
-**Important**: For the complete and authoritative list of in-scope and out-of-scope items, please refer to the [official Immunefi program page](https://immunefi.com/bug-bounty/pinto/information/).
+**Important**: For the complete and authoritative list of in-scope and out-of-scope items, please refer to the [official Sherlock program page](https://app.sherlock.xyz/bug-bounties/d4266938-3218-4e50-bde6-767df7681510).
 
 ### Submission Guidelines
 
-When submitting through Immunefi, please include:
+When submitting through Sherlock, please include:
 
 1. **Vulnerability Description**: Clear explanation of the issue
-2. **Impact Assessment**: Potential consequences using Immunefi severity framework
+2. **Impact Assessment**: Potential consequences using the severity tiers of the program
 3. **Proof of Concept**: Detailed reproduction steps or working exploit code
 4. **Affected Components**: Specific contracts, functions, and line numbers
 5. **Suggested Remediation**: Your recommendations for fixing the issue (optional but valued)
 
 **Best Practices**:
-- Use the Immunefi platform's structured submission form
+- Use the Sherlock platform's submission form
 - Provide a runnable PoC when possible (Foundry test format preferred)
 - Include all relevant transaction hashes or contract interactions
 - Follow responsible disclosure practices
@@ -160,13 +156,13 @@ When submitting through Immunefi, please include:
 
 ### Payment Process
 
-All payments are processed through Immunefi's platform:
+Rewards are determined and paid by the Pinto Contract Multisig (PCM) or a committee it selects:
 
-1. Vulnerability submitted via Immunefi
+1. Vulnerability submitted via Sherlock
 2. Initial triage and validation by protocol team
 3. Severity assessment and impact determination
-4. Reward calculation based on Immunefi standards
-5. Payment processed through Immunefi (crypto)
+4. Reward calculation based on the terms of the program
+5. Payment in PINTO
 6. Public acknowledgment (with researcher's permission)
 
 ## Security Best Practices for Contributors
@@ -339,7 +335,7 @@ Post-deployment security:
 
 In case of active exploit or emergency:
 
-**Primary**: Submit critical finding immediately via [Immunefi](https://immunefi.com/bug-bounty/pinto/information/) with "Critical" severity
+**Primary**: Submit critical finding immediately via [Sherlock](https://app.sherlock.xyz/bug-bounties/d4266938-3218-4e50-bde6-767df7681510) with "Critical" severity
 
 **Alternative Emergency Contact**: [frijo@pintofarm.org](mailto:frijo@pintofarm.org)
 
@@ -384,7 +380,7 @@ We follow responsible disclosure practices:
 
 ## Contact
 
-- **Bug Bounty Submissions**: [Immunefi Program](https://immunefi.com/bug-bounty/pinto/information/)
+- **Bug Bounty Submissions**: [Sherlock Program](https://app.sherlock.xyz/bug-bounties/d4266938-3218-4e50-bde6-767df7681510)
 - **Security Issues**: [frijo@pintofarm.org](mailto:frijo@pintofarm.org)
 - **General Inquiries**: GitHub Issues (non-security)
 
