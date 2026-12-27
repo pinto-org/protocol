@@ -181,19 +181,19 @@ jobs:
             echo "⚠️ Could not retrieve individual facet addresses, providing diamond contract info"
             FACET_OUTPUT="📍 Current Facet Addresses on Base Mainnet
 
-📦 Pinto Protocol Diamond: 0xD1A0D188E861ed9d15773a2F3574a2e94134bA8f
-🔗 https://basescan.org/address/0xD1A0D188E861ed9d15773a2F3574a2e94134bA8f
+          📦 Pinto Protocol Diamond: 0xD1A0D188E861ed9d15773a2F3574a2e94134bA8f
+          🔗 https://basescan.org/address/0xD1A0D188E861ed9d15773a2F3574a2e94134bA8f
 
-Note: Individual facet addresses are managed through the Diamond pattern. The main diamond contract routes calls to the appropriate facet implementations. Use the diamond contract address above to interact with all facets including ${{ steps.analyze-changes.outputs.changed-facets }}.
+          Note: Individual facet addresses are managed through the Diamond pattern. The main diamond contract routes calls to the appropriate facet implementations. Use the diamond contract address above to interact with all facets including ${{ steps.analyze-changes.outputs.changed-facets }}.
 
-Additional Key Addresses:
-📦 Diamond Deployer: 0x183926c42993478F6b2eb8CDEe0BEa524B119ab2
-🔗 https://basescan.org/address/0x183926c42993478F6b2eb8CDEe0BEa524B119ab2
+          Additional Key Addresses:
+          📦 Diamond Deployer: 0x183926c42993478F6b2eb8CDEe0BEa524B119ab2
+          🔗 https://basescan.org/address/0x183926c42993478F6b2eb8CDEe0BEa524B119ab2
 
-📦 PINTO Token: 0xb170000aeeFa790fa61D6e837d1035906839a3c8
-🔗 https://basescan.org/address/0xb170000aeeFa790fa61D6e837d1035906839a3c8
+          📦 PINTO Token: 0xb170000aeeFa790fa61D6e837d1035906839a3c8
+          🔗 https://basescan.org/address/0xb170000aeeFa790fa61D6e837d1035906839a3c8
 
-💡 To get individual facet addresses, ensure ETHERSCAN_KEY_BASE is configured and the facetAddresses task is working properly."
+          💡 To get individual facet addresses, ensure ETHERSCAN_KEY_BASE is configured and the facetAddresses task is working properly."
           fi
           
           # Convert to base64 to safely pass through GitHub Actions
