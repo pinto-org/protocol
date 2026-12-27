@@ -79,6 +79,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           fetch-depth: 0
+          submodules: recursive
 
       - name: Get PR details
         id: pr-details
@@ -109,11 +110,10 @@ jobs:
       - name: Setup Node.js
         uses: actions/setup-node@v4
         with:
-          node-version: "18"
+          node-version: "22"
 
       - name: Install dependencies
-        run: |
-          npm install --save-dev hardhat @nomiclabs/hardhat-ethers ethers dotenv
+        run: yarn install --frozen-lockfile --ignore-scripts
 
       - name: Analyze Solidity file changes
         id: analyze-changes
@@ -130,24 +130,40 @@ jobs:
             echo "$CHANGED_SOL_FILES"
             
             # Extract facet names from file paths
-            for file in $CHANGED_SOL_FILES; do
+            while IFS= read -r file; do
               if [[ "$file" == *"Facet.sol" ]]; then
                 FACET_NAME=$(basename "$file" .sol)
+                # Only pass plain identifiers into the task and analysis scripts.
+                if [[ ! "$FACET_NAME" =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]]; then
+                  echo "Unsupported facet name"
+                  exit 1
+                fi
                 if [ -n "$CHANGED_FACETS" ]; then
                   CHANGED_FACETS="$CHANGED_FACETS,$FACET_NAME"
                 else
                   CHANGED_FACETS="$FACET_NAME"
                 fi
               fi
-            done
+            done <<< "$CHANGED_SOL_FILES"
           fi
           
-          echo "changed-files=$CHANGED_SOL_FILES" >> $GITHUB_OUTPUT
-          echo "changed-facets=$CHANGED_FACETS" >> $GITHUB_OUTPUT
+          # Keep multi-file lists on one output line, as with the facet lookup result below.
+          echo "changed-files=$(printf '%s' "$CHANGED_SOL_FILES" | base64 | tr -d '\n')" >> "$GITHUB_OUTPUT"
+          echo "changed-facets=$CHANGED_FACETS" >> "$GITHUB_OUTPUT"
           
           # Also check for library changes that might affect facets
           CHANGED_LIBS=$(git diff --name-only ${{ steps.pr-details.outputs.base-sha }}..${{ steps.pr-details.outputs.head-sha }} | grep -E 'libraries/.*\.sol$' || true)
-          echo "changed-libraries=$CHANGED_LIBS" >> $GITHUB_OUTPUT
+          echo "changed-libraries=$(printf '%s' "$CHANGED_LIBS" | base64 | tr -d '\n')" >> "$GITHUB_OUTPUT"
+
+      - name: Install Foundry
+        if: steps.analyze-changes.outputs.changed-facets != ''
+        uses: foundry-rs/foundry-toolchain@v1
+        with:
+          version: stable
+
+      - name: Build Hardhat artifacts for the IDiamondLoupe lookup
+        if: steps.analyze-changes.outputs.changed-facets != ''
+        run: yarn hardhat compile
 
       - name: Setup environment for facet lookup
         if: steps.analyze-changes.outputs.changed-facets != ''
@@ -158,10 +174,10 @@ jobs:
           
           # Debug: Check if the task exists
           echo "Available Hardhat tasks:"
-          npx hardhat --help | grep -A 20 "AVAILABLE TASKS" || echo "Could not list tasks"
+          ./node_modules/.bin/hardhat --help | grep -A 20 "AVAILABLE TASKS" || echo "Could not list tasks"
           
           # Check if our task is available
-          if npx hardhat help facetAddresses 2>/dev/null; then
+          if ./node_modules/.bin/hardhat help facetAddresses 2>/dev/null; then
             echo "✅ facetAddresses task is available"
           else
             echo "❌ facetAddresses task not found"
@@ -174,7 +190,7 @@ jobs:
           echo "Looking up addresses for changed facets: ${{ steps.analyze-changes.outputs.changed-facets }}"
           
           # Try to run the hardhat task to get specific facet addresses
-          if npx hardhat facetAddresses --facets "${{ steps.analyze-changes.outputs.changed-facets }}" --network base --urls > facet_output.txt 2>&1; then
+          if ./node_modules/.bin/hardhat facetAddresses --facets "${{ steps.analyze-changes.outputs.changed-facets }}" --network base --urls > facet_output.txt 2>&1; then
             echo "✅ Successfully retrieved individual facet addresses"
             FACET_OUTPUT=$(cat facet_output.txt)
           else
@@ -207,7 +223,6 @@ jobs:
         with:
           script: |
             const changedFacets = '${{ steps.analyze-changes.outputs.changed-facets }}'.split(',').filter(f => f.trim());
-            const changedLibraries = '${{ steps.analyze-changes.outputs.changed-libraries }}'.split('\n').filter(f => f.trim());
             
             // Define facet impact categories
             const criticalFacets = ['SeasonFacet', 'FieldFacet', 'SiloFacet'];
@@ -247,7 +262,8 @@ jobs:
         with:
           script: |
             const changedFacets = '${{ steps.analyze-changes.outputs.changed-facets }}';
-            const changedFiles = '${{ steps.analyze-changes.outputs.changed-files }}';
+            const changedFiles = Buffer.from('${{ steps.analyze-changes.outputs.changed-files }}', 'base64').toString('utf8');
+            const changedLibraries = Buffer.from('${{ steps.analyze-changes.outputs.changed-libraries }}', 'base64').toString('utf8');
             const facetOutputB64 = '${{ steps.facet-addresses.outputs.facet-output }}';
             const impactLevel = '${{ steps.economic-impact.outputs.impact-level }}';
             const impactSummary = '${{ steps.economic-impact.outputs.impact-summary }}';
@@ -259,9 +275,9 @@ jobs:
               comment += `### ✅ No Facet Changes Detected\n\n`;
               comment += `This PR does not modify any facet contracts.\n\n`;
               
-              if ('${{ steps.analyze-changes.outputs.changed-libraries }}') {
+              if (changedLibraries) {
                 comment += `**📚 Library Changes Detected:**\n`;
-                const libs = '${{ steps.analyze-changes.outputs.changed-libraries }}'.split('\n').filter(f => f.trim());
+                const libs = changedLibraries.split('\n').filter(f => f.trim());
                 libs.forEach(lib => {
                   comment += `- \`${lib}\`\n`;
                 });
