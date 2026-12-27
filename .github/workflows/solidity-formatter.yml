@@ -1,187 +1,79 @@
-name: Solidity Auto-Formatter
+name: Solidity Format Check
+
+# Reports the Solidity files of a pull request which are not formatted according to .prettierrc.
+# This is only a warning and no file is changed: contracts which are already deployed have to stay
+# identical to the source code verified on the block explorers.
 
 on:
   pull_request:
-    types: [opened, synchronize]
-  push:
-    branches: [master, main]
+
+permissions:
+  contents: read
 
 jobs:
-  check-sol-changes:
+  check-format:
     runs-on: ubuntu-latest
-    outputs:
-      sol-changed: ${{ steps.changes.outputs.sol-changed }}
-      changed-files: ${{ steps.changes.outputs.changed-files }}
     steps:
-      - uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
-
-      - name: Check for Solidity file changes
-        id: changes
-        run: |
-          if [ "${{ github.event_name }}" == "pull_request" ]; then
-            BASE_SHA="${{ github.event.pull_request.base.sha }}"
-            HEAD_SHA="${{ github.event.pull_request.head.sha }}"
-          else
-            BASE_SHA="${{ github.event.before }}"
-            HEAD_SHA="${{ github.sha }}"
-          fi
-
-          echo "Checking for .sol file changes between $BASE_SHA and $HEAD_SHA"
-
-          CHANGED_SOL_FILES=$(git diff --name-only "$BASE_SHA" "$HEAD_SHA" | grep -E '\.sol$' || true)
-
-          if [ -n "$CHANGED_SOL_FILES" ]; then
-            echo "Solidity files changed:"
-            echo "$CHANGED_SOL_FILES"
-            echo "sol-changed=true" >> $GITHUB_OUTPUT
-            # Convert to space-separated list for easier processing
-            echo "changed-files=$(echo "$CHANGED_SOL_FILES" | tr '\n' ' ')" >> $GITHUB_OUTPUT
-          else
-            echo "No Solidity files changed"
-            echo "sol-changed=false" >> $GITHUB_OUTPUT
-            echo "changed-files=" >> $GITHUB_OUTPUT
-          fi
-
-  format-solidity:
-    needs: check-sol-changes
-    if: needs.check-sol-changes.outputs.sol-changed == 'true'
-    runs-on: ubuntu-latest
-    permissions:
-      contents: write
-      pull-requests: write
-    steps:
+      # Checks out the merge commit of the pull request. Its first parent is the base branch.
       - name: Checkout repository
         uses: actions/checkout@v4
         with:
-          token: ${{ secrets.GITHUB_TOKEN }}
-          fetch-depth: 0
+          fetch-depth: 2
+          persist-credentials: false
 
-      - name: Install Foundry
-        uses: foundry-rs/foundry-toolchain@v1
-        with:
-          version: nightly
+      - name: Find changed Solidity files
+        id: changes
+        run: |
+          # File names are separated by NUL since they may contain spaces. Deleted files are left out.
+          git diff --name-only -z --diff-filter=d HEAD^1 HEAD -- '*.sol' > "$RUNNER_TEMP/changed-files"
+          count=$(tr -cd '\0' < "$RUNNER_TEMP/changed-files" | wc -c | tr -d ' ')
+          echo "Changed Solidity files: $count"
+          echo "count=$count" >> "$GITHUB_OUTPUT"
 
       - name: Install Node.js
+        if: steps.changes.outputs.count != '0'
         uses: actions/setup-node@v4
         with:
           node-version: "20"
-
-      - name: Cache yarn cache
-        uses: actions/cache@v4
-        with:
-          path: ~/.yarn/cache
-          key: ${{ runner.os }}-yarn-${{ hashFiles('**/yarn.lock') }}
-          restore-keys: |
-            ${{ runner.os }}-yarn-
+          cache: yarn
 
       - name: Install dependencies
-        run: yarn install --immutable
+        if: steps.changes.outputs.count != '0'
+        run: yarn install --frozen-lockfile --ignore-scripts
 
-      - name: Check current formatting
-        id: check-format
+      - name: Check formatting
+        if: steps.changes.outputs.count != '0'
         run: |
-          echo "Checking formatting for changed files..."
-          CHANGED_FILES="${{ needs.check-sol-changes.outputs.changed-files }}"
+          files=()
+          while IFS= read -r -d '' file; do files+=("$file"); done < "$RUNNER_TEMP/changed-files"
 
-          # Check if files need formatting
-          NEEDS_FORMAT=false
-          for file in $CHANGED_FILES; do
-            if [ -f "$file" ]; then
-              echo "Checking formatting for: $file"
-              if ! yarn prettier --check "$file" > /dev/null 2>&1; then
-                echo "File needs formatting: $file"
-                NEEDS_FORMAT=true
-              else
-                echo "File is already formatted: $file"
-              fi
-            fi
-          done
-
-          echo "needs-format=$NEEDS_FORMAT" >> $GITHUB_OUTPUT
-
-      - name: Format Solidity files
-        if: steps.check-format.outputs.needs-format == 'true'
-        run: |
-          echo "Formatting changed Solidity files using existing .prettierrc config..."
-          CHANGED_FILES="${{ needs.check-sol-changes.outputs.changed-files }}"
-
-          # Verify prettier config exists
-          if [ ! -f .prettierrc ]; then
-            echo "Warning: .prettierrc not found, using default Solidity formatting"
-          else
-            echo "Using existing .prettierrc configuration"
-            cat .prettierrc
+          # Prettier exits with 1 and lists the files if some are not formatted. Everything else is a failure of
+          # the check itself: another exit code, or 1 without a list, for example if the Solidity plugin is missing.
+          status=0
+          ./node_modules/.bin/prettier --list-different -- "${files[@]}" > "$RUNNER_TEMP/unformatted-files" || status=$?
+          if [ "$status" -gt 1 ] || { [ "$status" -eq 1 ] && [ ! -s "$RUNNER_TEMP/unformatted-files" ]; }; then
+            echo "::error title=Solidity formatting::Prettier could not check the files (exit code $status)"
+            exit 1
           fi
 
-          # Format each changed file
-          for file in $CHANGED_FILES; do
-            if [ -f "$file" ]; then
-              echo "Formatting: $file"
-              npx prettier --write "$file"
-              if [ $? -eq 0 ]; then
-                echo "Successfully formatted: $file"
-              else
-                echo "Error formatting: $file"
-                exit 1
-              fi
-            fi
-          done
-
-      - name: Check if files were modified
-        id: verify-changes
-        if: steps.check-format.outputs.needs-format == 'true'
-        run: |
-          if [ -n "$(git status --porcelain)" ]; then
-            echo "Files were formatted"
-            echo "files-changed=true" >> $GITHUB_OUTPUT
-          else
-            echo "No formatting changes needed"
-            echo "files-changed=false" >> $GITHUB_OUTPUT
+          if [ "$status" -eq 0 ]; then
+            echo "All ${#files[@]} changed Solidity files are formatted." | tee -a "$GITHUB_STEP_SUMMARY"
+            exit 0
           fi
 
-      - name: Commit formatting changes
-        if: steps.verify-changes.outputs.files-changed == 'true'
-        run: |
-          git config --local user.email "action@github.com"
-          git config --local user.name "GitHub Action"
-
-          git add .
-          git commit -m "auto-format: prettier formatting for Solidity files
-
-          🤖 Generated with [Claude Code](https://claude.ai/code)
-
-          Co-Authored-By: Claude <noreply@anthropic.com>"
-
-      - name: Push changes
-        if: steps.verify-changes.outputs.files-changed == 'true'
-        uses: ad-m/github-push-action@master
-        with:
-          github_token: ${{ secrets.GITHUB_TOKEN }}
-          branch: ${{ github.head_ref || github.ref_name }}
-
-      - name: Comment on PR about formatting
-        if: github.event_name == 'pull_request' && steps.verify-changes.outputs.files-changed == 'true'
-        uses: actions/github-script@v7
-        with:
-          script: |
-            const { data: pr } = await github.rest.pulls.get({
-              owner: context.repo.owner,
-              repo: context.repo.repo,
-              pull_number: context.issue.number,
-            });
-
-            await github.rest.issues.createComment({
-              owner: context.repo.owner,
-              repo: context.repo.repo,
-              issue_number: context.issue.number,
-              body: `## ✨ Auto-Formatting Applied
-
-            **Files formatted:**
-            \`\`\`
-            ${{ needs.check-sol-changes.outputs.changed-files }}
-            \`\`\`
-
-            });
-
+          {
+            echo "### Solidity files which are not formatted"
+            echo
+            echo "This is not an error. Files of contracts which are already deployed should stay as they are."
+            echo "Other files can be formatted with \`yarn prettier --write <file>\`."
+            echo
+          } >> "$GITHUB_STEP_SUMMARY"
+          while IFS= read -r file; do
+            echo "Not formatted: $file"
+            echo "- \`$file\`" >> "$GITHUB_STEP_SUMMARY"
+            # Characters with a special meaning in workflow commands
+            escaped=${file//'%'/%25}
+            escaped=${escaped//:/%3A}
+            escaped=${escaped//,/%2C}
+            echo "::warning file=$escaped,title=Solidity formatting::Not formatted according to .prettierrc. Leave it as it is if the contract is already deployed."
+          done < "$RUNNER_TEMP/unformatted-files"
