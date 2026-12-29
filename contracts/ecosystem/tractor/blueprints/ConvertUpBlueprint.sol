@@ -1,14 +1,16 @@
 // SPDX-License-Identifier: MIT
 pragma solidity ^0.8.20;
 
+import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
 import {LibTransfer} from "contracts/libraries/Token/LibTransfer.sol";
 import {BlueprintBase} from "contracts/ecosystem/BlueprintBase.sol";
 import {BeanstalkPrice} from "../../price/BeanstalkPrice.sol";
 import {LibSiloHelpers} from "contracts/libraries/Silo/LibSiloHelpers.sol";
 import {LibConvertData} from "contracts/libraries/Convert/LibConvertData.sol";
 import {ReservesType} from "../../price/WellPrice.sol";
-import {Call, IWell, IERC20} from "contracts/interfaces/basin/IWell.sol";
+import {IWell, IERC20} from "contracts/interfaces/basin/IWell.sol";
 import {SiloHelpers} from "../utils/SiloHelpers.sol";
+import {TractorHelpers} from "../utils/TractorHelpers.sol";
 
 /**
  * @title ConvertUpBlueprint
@@ -50,6 +52,18 @@ contract ConvertUpBlueprint is BlueprintBase {
         uint256 amountBeansConverted;
         uint256 bonusStalkPerBdv;
         LibSiloHelpers.WithdrawalPlan withdrawalPlan;
+    }
+
+    struct ConvertUpPlanVars {
+        address[] whitelistedTokens;
+        bool[] seen;
+        uint256 remainingBeansNeeded;
+        address[] validSourceTokens;
+        int96[][] validStems;
+        uint256[][] validAmounts;
+        uint256[] validAvailableBeans;
+        uint256 validSourceCount;
+        uint256 totalAvailableBeans;
     }
 
     /**
@@ -141,7 +155,7 @@ contract ConvertUpBlueprint is BlueprintBase {
      */
     function convertUpBlueprint(
         ConvertUpBlueprintStruct calldata params
-    ) external payable whenFunctionNotPaused {
+    ) external payable whenFunctionNotPaused nonReentrant {
         // Initialize local variables
         ConvertUpLocalVars memory vars;
 
@@ -150,10 +164,7 @@ contract ConvertUpBlueprint is BlueprintBase {
 
         // Get order hash and validate convert parameters
         vars.orderHash = beanstalk.getCurrentBlueprintHash();
-        require(
-            vars.orderHash != bytes32(0),
-            "No active blueprint, function must run from Tractor"
-        );
+        _requireActiveOrder(vars.orderHash);
 
         uint256 remainingCapacity;
         (vars.bonusStalkPerBdv, remainingCapacity) = validateParams(
@@ -201,20 +212,22 @@ contract ConvertUpBlueprint is BlueprintBase {
             slippageRatio = DEFAULT_SLIPPAGE_RATIO;
         }
 
+        // Update the last executed timestamp before the withdrawals, which call other contracts.
+        // The amount left to convert depends on the output, so it is updated after the convert.
+        updateLastExecutedTimestamp(vars.orderHash, block.timestamp);
+
         // First withdraw Beans from which to tip Operator (using a newer deposit burns less stalk)
         LibSiloHelpers.WithdrawalPlan memory emptyPlan;
         LibSiloHelpers.FilterParams memory filterParams = LibSiloHelpers.getDefaultFilterParams(
             params.convertUpParams.maxGrownStalkPerBdv
         );
         if (params.opParams.operatorTipAmount > 0) {
-            siloHelpers.withdrawBeansFromSources(
+            _withdrawTip(
                 vars.account,
                 params.convertUpParams.sourceTokenIndices,
                 uint256(params.opParams.operatorTipAmount),
                 filterParams,
-                slippageRatio,
-                LibTransfer.To.INTERNAL,
-                emptyPlan
+                slippageRatio
             );
         }
 
@@ -228,13 +241,27 @@ contract ConvertUpBlueprint is BlueprintBase {
         filterParams.lowStalkDeposits = params.convertUpParams.lowStalkDeposits;
         filterParams.seedDifference = params.convertUpParams.seedDifference;
 
-        // Get withdrawal plan for the tokens to convert
-        vars.withdrawalPlan = siloHelpers.getWithdrawalPlanExcludingPlan(
+        // Sync any unsynced candidate LP Wells before peg-capped planning so execution
+        // quotes peg capacity against the same synced reserves that isValidSlippage uses
+        _syncCandidateWells(
+            vars.account,
+            params.convertUpParams.sourceTokenIndices,
+            filterParams.seedDifference
+        );
+
+        // Get withdrawal plan for the tokens to convert, capped at each Well's executable
+        // Convert input limit toward peg.
+        vars.withdrawalPlan = _planConvertUpWithdrawal(
             vars.account,
             params.convertUpParams.sourceTokenIndices,
             vars.beansToConvertThisExecution,
             filterParams,
             emptyPlan
+        );
+        require(
+            vars.withdrawalPlan.totalAvailableBeans >=
+                params.convertUpParams.minBeansConvertPerExecution,
+            "Convert Up Blueprint: Fill below signed minimum."
         );
 
         // Execute the conversion using Beanstalk's convert function
@@ -246,27 +273,26 @@ contract ConvertUpBlueprint is BlueprintBase {
         );
 
         require(vars.amountBeansConverted > 0, "No amount converted");
+        require(
+            vars.amountBeansConverted >= params.convertUpParams.minBeansConvertPerExecution,
+            "Convert Up Blueprint: Fill below signed minimum."
+        );
 
         // Update the state
         // If all BDV has been converted, set to max to indicate completion
-        uint256 beansRemaining = vars.beansLeftToConvert - vars.amountBeansConverted;
+        // Plans may partially fill. Account for actual Pinto output, capped at the remaining
+        // order amount so rounding or excess output cannot underflow the counter.
+        uint256 accountedAmount = vars.amountBeansConverted > vars.beansLeftToConvert
+            ? vars.beansLeftToConvert
+            : vars.amountBeansConverted;
+        uint256 beansRemaining = vars.beansLeftToConvert - accountedAmount;
         if (beansRemaining == 0) beansRemaining = type(uint256).max;
 
         // Update the BDV left to convert
         updateBeansLeftToConvert(vars.orderHash, beansRemaining);
 
         // Tip the operator
-        tractorHelpers.tip(
-            beanToken,
-            vars.account,
-            tipAddress,
-            params.opParams.operatorTipAmount,
-            LibTransfer.From.INTERNAL,
-            LibTransfer.To.INTERNAL
-        );
-
-        // Update the last executed timestamp for this blueprint
-        updateLastExecutedTimestamp(vars.orderHash, block.timestamp);
+        _tip(vars.account, tipAddress, params.opParams.operatorTipAmount);
 
         // Emit completion event
         if (beansRemaining == type(uint256).max) {
@@ -313,9 +339,11 @@ contract ConvertUpBlueprint is BlueprintBase {
         uint256 remainingCapacity;
         (bonusStalkPerBdv, remainingCapacity) = validateParams(params.convertUpParams, orderHash);
         beansLeftToConvert = getBeansLeftToConvert(orderHash);
-        // If the beansLeftToConvert is 0, then it has not been initialized yet,
-        // thus, the amount left to convert is the total amount to convert
-        if (beansLeftToConvert == 0) {
+        if (beansLeftToConvert == type(uint256).max) {
+            revert("Order has already been completed");
+        } else if (beansLeftToConvert == 0) {
+            // If the beansLeftToConvert is 0, then it has not been initialized yet,
+            // thus, the amount left to convert is the total amount to convert
             beansLeftToConvert = params.convertUpParams.totalBeanAmountToConvert;
         }
 
@@ -335,15 +363,15 @@ contract ConvertUpBlueprint is BlueprintBase {
             maxBeansConvertPerExecution
         );
 
-        // Apply slippage ratio if needed
-        uint256 slippageRatio = params.convertUpParams.slippageRatio;
-        if (slippageRatio == 0) {
-            slippageRatio = DEFAULT_SLIPPAGE_RATIO;
-        }
-
-        LibSiloHelpers.WithdrawalPlan memory emptyPlan;
         LibSiloHelpers.FilterParams memory filterParams = LibSiloHelpers.getDefaultFilterParams(
             params.convertUpParams.maxGrownStalkPerBdv
+        );
+
+        // Verify that the publisher has enough beans for tip (if positive) and peg-capped convert.
+        LibSiloHelpers.WithdrawalPlan memory tipPlan = _previewTipPlan(
+            blueprintPublisher,
+            params,
+            filterParams
         );
 
         // for conversions, beans and germinating deposits are excluded
@@ -356,17 +384,110 @@ contract ConvertUpBlueprint is BlueprintBase {
         filterParams.lowStalkDeposits = params.convertUpParams.lowStalkDeposits;
         filterParams.seedDifference = params.convertUpParams.seedDifference;
 
-        // verify that a user has enough beans to execute this convert.
-        uint256 tipAmount = params.opParams.operatorTipAmount > 0
-            ? uint256(params.opParams.operatorTipAmount)
-            : 0;
-        withdrawalPlan = siloHelpers.getWithdrawalPlanExcludingPlan(
+        // verify that the user has enough executable convertible capacity to meet the signed
+        // minimum after accounting for the tip withdrawal and each Well's lpToPeg cap.
+        withdrawalPlan = _planConvertUpWithdrawal(
             blueprintPublisher,
             params.convertUpParams.sourceTokenIndices,
-            beansToConvertThisExecution + tipAmount,
+            beansToConvertThisExecution,
+            filterParams,
+            tipPlan
+        );
+        require(
+            withdrawalPlan.totalAvailableBeans >=
+                params.convertUpParams.minBeansConvertPerExecution,
+            "Convert Up Blueprint: Fill below signed minimum."
+        );
+    }
+
+    /// @dev Withdraws the tip from the publisher's Deposits to their internal balance.
+    function _withdrawTip(
+        address account,
+        uint8[] calldata sourceTokenIndices,
+        uint256 tipAmount,
+        LibSiloHelpers.FilterParams memory filterParams,
+        uint256 slippageRatio
+    ) private {
+        uint256 amountWithdrawn = LibSiloHelpers.withdrawBeansFromSources(
+            beanstalk,
+            siloHelpers,
+            account,
+            sourceTokenIndices,
+            tipAmount,
+            filterParams,
+            slippageRatio,
+            LibTransfer.To.INTERNAL
+        );
+        require(amountWithdrawn >= tipAmount, "Convert Up Blueprint: Insufficient tip beans");
+    }
+
+    function _previewTipPlan(
+        address blueprintPublisher,
+        ConvertUpBlueprintStruct calldata params,
+        LibSiloHelpers.FilterParams memory filterParams
+    ) internal view returns (LibSiloHelpers.WithdrawalPlan memory tipPlan) {
+        if (params.opParams.operatorTipAmount <= 0) return tipPlan;
+        uint256 tipAmount = uint256(params.opParams.operatorTipAmount);
+        LibSiloHelpers.WithdrawalPlan memory emptyPlan;
+        tipPlan = siloHelpers.getWithdrawalPlanExcludingPlan(
+            blueprintPublisher,
+            params.convertUpParams.sourceTokenIndices,
+            tipAmount,
             filterParams,
             emptyPlan
         );
+        // Re-size any unsynced LP leg in tipPlan against post-sync balances so view preview
+        // accounts for the same post-sync tip LP consumed by execution.
+        uint256 adjustedTotal;
+        for (uint256 i = 0; i < tipPlan.sourceTokens.length; i++) {
+            address tok = tipPlan.sourceTokens[i];
+            if (tok == beanToken) {
+                adjustedTotal += tipPlan.availableBeans[i];
+                continue;
+            }
+            adjustedTotal += _resizeUnsyncedTipLeg(
+                blueprintPublisher,
+                tok,
+                tipPlan,
+                i,
+                filterParams,
+                emptyPlan
+            );
+        }
+        tipPlan.totalAvailableBeans = adjustedTotal;
+        require(
+            tipPlan.totalAvailableBeans >= tipAmount,
+            "Convert Up Blueprint: Insufficient tip beans"
+        );
+    }
+
+    function _resizeUnsyncedTipLeg(
+        address account,
+        address tok,
+        LibSiloHelpers.WithdrawalPlan memory tipPlan,
+        uint256 idx,
+        LibSiloHelpers.FilterParams memory filterParams,
+        LibSiloHelpers.WithdrawalPlan memory emptyPlan
+    ) private view returns (uint256) {
+        if (!tractorHelpers.isWellUnsynced(tok)) return tipPlan.availableBeans[idx];
+        uint256 needed = tipPlan.availableBeans[idx];
+        (uint256 lpTarget, bool lpOk) = tractorHelpers.getPostSyncLpForBeans(tok, needed);
+        int96 stemTip = beanstalk.stemTipForToken(tok);
+        filterParams.minStem = _subStemClamped(stemTip, filterParams.maxGrownStalkPerBdv);
+        filterParams.maxStem = _subStemClamped(stemTip, filterParams.lowGrownStalkPerBdv);
+        uint256 availLp;
+        (tipPlan.stems[idx], tipPlan.amounts[idx], availLp) = siloHelpers
+            .getDepositStemsAndAmountsToWithdraw(
+                account,
+                tok,
+                lpOk && lpTarget > 0 ? lpTarget : type(uint256).max,
+                filterParams,
+                emptyPlan
+            );
+        (uint256 quoted, bool qOk) = tractorHelpers.getPostSyncRemoveLiquidityBeanOut(tok, availLp);
+        uint256 legBeans = (qOk && quoted > 0) ? (quoted > needed ? needed : quoted) : 0;
+        tipPlan.availableBeans[idx] = legBeans;
+        return legBeans;
     }
 
     /**
@@ -486,11 +607,41 @@ contract ConvertUpBlueprint is BlueprintBase {
                 "Price manipulation detected"
             );
 
+            // Cap conversion input at the Well's remaining capacity to peg so quoting
+            // expectedOutput does not revert valid partial fills
+            uint256 maxLp;
+            try beanstalk.getMaxAmountIn(token, beanToken) returns (uint256 wellMaxLp) {
+                maxLp = wellMaxLp;
+            } catch {
+                continue;
+            }
+            if (maxLp == 0) continue;
+
+            if (tokenAmountToConvert > maxLp) {
+                tokenAmountToConvert = maxLp;
+                uint256 remaining = maxLp;
+                uint256 count = 0;
+                while (count < amounts.length && remaining > 0) {
+                    if (amounts[count] > remaining) {
+                        amounts[count] = remaining;
+                        remaining = 0;
+                    } else {
+                        remaining -= amounts[count];
+                    }
+                    count++;
+                }
+                assembly {
+                    mstore(stems, count)
+                    mstore(amounts, count)
+                }
+            }
+
             // Calculate minimum output amount based on slippage
             uint256 expectedOutput = IWell(token).getRemoveLiquidityOneTokenOut(
                 tokenAmountToConvert,
                 IERC20(beanToken)
             );
+            if (expectedOutput == 0) continue;
 
             // Create convert data for WELL_LP_TO_BEANS conversion
             // Format: ConvertKind, amountIn, expectedOutput, token address
@@ -514,6 +665,278 @@ contract ConvertUpBlueprint is BlueprintBase {
         }
 
         return totalAmountConverted;
+    }
+
+    /**
+     * @notice Resolves strategy sentinels and applies any signed seedDifference filter.
+     */
+    function _resolveConvertSourceIndices(
+        uint8[] memory tokenIndices,
+        address[] memory whitelistedTokens,
+        int256 seedDifference
+    ) internal view returns (uint8[] memory) {
+        if (tokenIndices[0] == siloHelpers.LOWEST_PRICE_STRATEGY()) {
+            (tokenIndices, ) = tractorHelpers.getTokensAscendingPrice(true);
+            if (seedDifference == 0) return tokenIndices;
+        } else if (tokenIndices[0] == siloHelpers.LOWEST_SEED_STRATEGY()) {
+            (tokenIndices, ) = tractorHelpers.getTokensAscendingSeedsWithDifference(
+                true,
+                seedDifference
+            );
+            return tokenIndices;
+        } else if (seedDifference == 0) {
+            return tokenIndices;
+        }
+
+        uint256 beanSeeds = beanstalk.getSeedsForToken(beanToken);
+        uint8[] memory filteredTokenIndices = new uint8[](tokenIndices.length);
+        uint256 index = 0;
+        for (uint256 i = 0; i < tokenIndices.length; i++) {
+            require(tokenIndices[i] < whitelistedTokens.length, "Invalid token index");
+            uint256 tokenSeeds = beanstalk.getSeedsForToken(whitelistedTokens[tokenIndices[i]]);
+            if (tractorHelpers.checkForSeedDifference(tokenSeeds, beanSeeds, seedDifference)) {
+                filteredTokenIndices[index] = tokenIndices[i];
+                index++;
+            }
+        }
+        require(index > 0, "Convert Up Blueprint: Invalid Seed difference.");
+        assembly {
+            mstore(filteredTokenIndices, index)
+        }
+        return filteredTokenIndices;
+    }
+
+    /**
+     * @notice Plans LP withdrawals for Convert Up while enforcing each Well's executable
+     * Convert input limit (`getMaxAmountIn(well, beanToken)`) during source selection.
+     * @dev Wells capped by `lpToPeg` contribute only their executable capacity so preview never
+     * endorses unexecutable fills and shortfalls roll over to subsequent authorized Wells.
+     */
+    function _planConvertUpWithdrawal(
+        address account,
+        uint8[] memory tokenIndices,
+        uint256 targetAmount,
+        LibSiloHelpers.FilterParams memory filterParams,
+        LibSiloHelpers.WithdrawalPlan memory excludingPlan
+    ) internal view returns (LibSiloHelpers.WithdrawalPlan memory plan) {
+        require(tokenIndices.length > 0, "Must provide at least one source token");
+        require(targetAmount > 0, "Must withdraw non-zero amount");
+
+        ConvertUpPlanVars memory vars;
+        vars.whitelistedTokens = siloHelpers.getWhitelistStatusAddresses();
+        tokenIndices = _resolveConvertSourceIndices(
+            tokenIndices,
+            vars.whitelistedTokens,
+            filterParams.seedDifference
+        );
+        vars.seen = new bool[](vars.whitelistedTokens.length);
+        vars.remainingBeansNeeded = targetAmount;
+        vars.validSourceTokens = new address[](tokenIndices.length);
+        vars.validStems = new int96[][](tokenIndices.length);
+        vars.validAmounts = new uint256[][](tokenIndices.length);
+        vars.validAvailableBeans = new uint256[](tokenIndices.length);
+
+        for (uint256 i = 0; i < tokenIndices.length && vars.remainingBeansNeeded > 0; i++) {
+            uint8 tokenIndex = tokenIndices[i];
+            require(tokenIndex < vars.whitelistedTokens.length, "Invalid token index");
+            if (vars.seen[tokenIndex]) continue;
+            vars.seen[tokenIndex] = true;
+
+            address sourceToken = vars.whitelistedTokens[tokenIndex];
+            if (sourceToken == beanToken) continue;
+
+            (
+                int96[] memory stems,
+                uint256[] memory amounts,
+                uint256 beansAvailable
+            ) = _planSingleWellConversion(
+                    account,
+                    sourceToken,
+                    vars.remainingBeansNeeded,
+                    filterParams,
+                    excludingPlan
+                );
+            if (beansAvailable == 0) continue;
+
+            vars.remainingBeansNeeded = beansAvailable >= vars.remainingBeansNeeded
+                ? 0
+                : vars.remainingBeansNeeded - beansAvailable;
+
+            vars.validSourceTokens[vars.validSourceCount] = sourceToken;
+            vars.validStems[vars.validSourceCount] = stems;
+            vars.validAmounts[vars.validSourceCount] = amounts;
+            vars.validAvailableBeans[vars.validSourceCount] = beansAvailable;
+            vars.totalAvailableBeans += beansAvailable;
+            vars.validSourceCount++;
+        }
+
+        plan.sourceTokens = new address[](vars.validSourceCount);
+        plan.stems = new int96[][](vars.validSourceCount);
+        plan.amounts = new uint256[][](vars.validSourceCount);
+        plan.availableBeans = new uint256[](vars.validSourceCount);
+        plan.totalAvailableBeans = vars.totalAvailableBeans;
+
+        for (uint256 i = 0; i < vars.validSourceCount; i++) {
+            plan.sourceTokens[i] = vars.validSourceTokens[i];
+            plan.stems[i] = vars.validStems[i];
+            plan.amounts[i] = vars.validAmounts[i];
+            plan.availableBeans[i] = vars.validAvailableBeans[i];
+        }
+    }
+
+    function _excludedLpForWell(
+        LibSiloHelpers.WithdrawalPlan memory excludingPlan,
+        address well
+    ) internal pure returns (uint256 totalLp) {
+        for (uint256 i = 0; i < excludingPlan.sourceTokens.length; i++) {
+            if (excludingPlan.sourceTokens[i] == well) {
+                uint256[] memory amounts = excludingPlan.amounts[i];
+                for (uint256 j = 0; j < amounts.length; j++) {
+                    totalLp += amounts[j];
+                }
+            }
+        }
+    }
+
+    function _subStemClamped(int96 stemTip, uint256 offset) private pure returns (int96) {
+        uint256 clampedDelta = offset > uint256(type(uint96).max)
+            ? uint256(type(uint96).max)
+            : offset;
+        int256 diff = int256(stemTip) - int256(clampedDelta);
+        if (diff < type(int96).min) return type(int96).min;
+        if (diff > type(int96).max) return type(int96).max;
+        return int96(diff);
+    }
+
+    /**
+     * @notice Plans an executable LP withdrawal from a single Well capped at its `lpToPeg` limit.
+     * @dev Checks eligible LP inventory before querying peg capacity or USD oracles so an
+     * ineligible or unpriced earlier Well skips cleanly to later authorized Wells. When
+     * `excludingPlan` contains a pre-convert tip LP withdrawal from `sourceToken` (preview path),
+     * quotes directly from the exact post-tip Well state.
+     */
+    function _planSingleWellConversion(
+        address account,
+        address sourceToken,
+        uint256 remainingBeansNeeded,
+        LibSiloHelpers.FilterParams memory filterParams,
+        LibSiloHelpers.WithdrawalPlan memory excludingPlan
+    )
+        internal
+        view
+        returns (int96[] memory stems, uint256[] memory amounts, uint256 beansAvailable)
+    {
+        if (beanstalk.getTokenDepositIdsForAccountPrefix(account, sourceToken, 1).length == 0) {
+            return (stems, amounts, 0);
+        }
+
+        {
+            int96 stemTip = beanstalk.stemTipForToken(sourceToken);
+            filterParams.minStem = _subStemClamped(stemTip, filterParams.maxGrownStalkPerBdv);
+            filterParams.maxStem = _subStemClamped(stemTip, filterParams.lowGrownStalkPerBdv);
+        }
+
+        // Probe for at least 1 wei of eligible LP before querying peg capacity / USD oracles so
+        // an earlier Well with no eligible crates skips cleanly even if its oracle is unavailable.
+        uint256 availableAmount;
+        (stems, amounts, availableAmount) = siloHelpers.getDepositStemsAndAmountsToWithdraw(
+            account,
+            sourceToken,
+            1,
+            filterParams,
+            excludingPlan
+        );
+        if (availableAmount == 0) return (new int96[](0), new uint256[](0), 0);
+
+        uint256 tipLp = _excludedLpForWell(excludingPlan, sourceToken);
+        if (tractorHelpers.isWellUnsynced(sourceToken)) {
+            return
+                _planSingleUnsyncedWellConversion(
+                    account,
+                    sourceToken,
+                    remainingBeansNeeded,
+                    tipLp,
+                    filterParams,
+                    excludingPlan
+                );
+        }
+        (
+            uint256 lpTarget,
+            uint256 postTipMaxLpToPeg,
+            uint256 postTipMaxBeansToPeg,
+            TractorHelpers.PostTipWellState memory postTip
+        ) = tractorHelpers.calcConvertUpWellLpTarget(
+                sourceToken,
+                beanToken,
+                remainingBeansNeeded,
+                tipLp
+            );
+        if (lpTarget == 0) return (new int96[](0), new uint256[](0), 0);
+
+        if (lpTarget > 1) {
+            (stems, amounts, availableAmount) = siloHelpers.getDepositStemsAndAmountsToWithdraw(
+                account,
+                sourceToken,
+                lpTarget,
+                filterParams,
+                excludingPlan
+            );
+            if (availableAmount == 0) return (new int96[](0), new uint256[](0), 0);
+        }
+
+        if (availableAmount == postTipMaxLpToPeg) {
+            beansAvailable = postTipMaxBeansToPeg;
+        } else if (tipLp == 0) {
+            try
+                IWell(sourceToken).getRemoveLiquidityOneTokenOut(availableAmount, IERC20(beanToken))
+            returns (uint256 quoted) {
+                beansAvailable = quoted;
+            } catch {
+                return (new int96[](0), new uint256[](0), 0);
+            }
+        } else {
+            beansAvailable = tractorHelpers.quoteFromPostTipState(postTip, availableAmount);
+        }
+
+        if (beansAvailable == 0) return (new int96[](0), new uint256[](0), 0);
+    }
+
+    function _planSingleUnsyncedWellConversion(
+        address account,
+        address sourceToken,
+        uint256 remainingBeansNeeded,
+        uint256 tipLp,
+        LibSiloHelpers.FilterParams memory filterParams,
+        LibSiloHelpers.WithdrawalPlan memory excludingPlan
+    )
+        private
+        view
+        returns (int96[] memory stems, uint256[] memory amounts, uint256 beansAvailable)
+    {
+        (uint256 lpTarget, uint256 tipBeansOut) = _computePegCappedLpTarget(
+            sourceToken,
+            remainingBeansNeeded,
+            tipLp
+        );
+        if (lpTarget == 0) return (stems, amounts, 0);
+
+        uint256 availableAmount;
+        (stems, amounts, availableAmount) = siloHelpers.getDepositStemsAndAmountsToWithdraw(
+            account,
+            sourceToken,
+            lpTarget,
+            filterParams,
+            excludingPlan
+        );
+        if (availableAmount == 0) return (new int96[](0), new uint256[](0), 0);
+
+        (uint256 combinedQuoted, bool ok) = tractorHelpers.getPostSyncRemoveLiquidityBeanOut(
+            sourceToken,
+            tipLp + availableAmount
+        );
+        if (!ok || combinedQuoted <= tipBeansOut) return (new int96[](0), new uint256[](0), 0);
+        uint256 quoted = combinedQuoted - tipBeansOut;
+        beansAvailable = quoted > remainingBeansNeeded ? remainingBeansNeeded : quoted;
     }
 
     /**
@@ -606,6 +1029,12 @@ contract ConvertUpBlueprint is BlueprintBase {
             "Not enough BDV left to Convert"
         );
 
+        // If maxBeansConvertPerExecution (e.g. capped to bonus capacity) is below min, we can't convert
+        require(
+            maxBeansConvertPerExecution >= minBeansConvertPerExecution,
+            "Max convert BDV per execution < min"
+        );
+
         // If beansLeftToConvert is less than maxBeansConvertPerExecution, use beansLeftToConvert
         if (beansLeftToConvert < maxBeansConvertPerExecution) {
             return beansLeftToConvert;
@@ -615,7 +1044,63 @@ contract ConvertUpBlueprint is BlueprintBase {
         return maxBeansConvertPerExecution;
     }
 
+    function _computePegCappedLpTarget(
+        address sourceToken,
+        uint256 remainingBeansNeeded,
+        uint256 tipLp
+    ) private view returns (uint256 lpTarget, uint256 tipBeansOut) {
+        (uint256 maxLp, bool maxOk) = tractorHelpers.getPostSyncMaxLpToPeg(sourceToken);
+        if (!maxOk || maxLp <= tipLp) return (0, 0);
+        uint256 remainingMaxLp = maxLp - tipLp;
+
+        if (tipLp > 0) {
+            bool tipOk;
+            (tipBeansOut, tipOk) = tractorHelpers.getPostSyncRemoveLiquidityBeanOut(
+                sourceToken,
+                tipLp
+            );
+            if (!tipOk) return (0, 0);
+        }
+
+        (uint256 totalLpNeeded, bool invOk) = tractorHelpers.getPostSyncLpForBeans(
+            sourceToken,
+            tipBeansOut + remainingBeansNeeded
+        );
+        if (invOk) {
+            uint256 lpNeeded = totalLpNeeded > tipLp ? totalLpNeeded - tipLp : 0;
+            if (lpNeeded == 0) return (0, 0);
+            lpTarget = lpNeeded < remainingMaxLp ? lpNeeded : remainingMaxLp;
+        } else {
+            lpTarget = remainingMaxLp;
+        }
+    }
+
+    function _syncCandidateWells(
+        address account,
+        uint8[] memory tokenIndices,
+        int256 seedDifference
+    ) internal {
+        if (tokenIndices.length == 0) return;
+        address[] memory whitelistedTokens = siloHelpers.getWhitelistStatusAddresses();
+        uint8[] memory resolved = _resolveConvertSourceIndices(
+            tokenIndices,
+            whitelistedTokens,
+            seedDifference
+        );
+        for (uint256 i = 0; i < resolved.length; i++) {
+            if (resolved[i] >= whitelistedTokens.length) continue;
+            address well = whitelistedTokens[resolved[i]];
+            if (well == address(0) || well == beanToken) continue;
+            if (beanstalk.getTokenDepositIdsForAccountPrefix(account, well, 1).length == 0)
+                continue;
+
+            if (tractorHelpers.isWellUnsynced(well)) {
+                try IWell(well).sync(address(beanstalk), 0) {} catch {}
+            }
+        }
+    }
+
     function version() public pure returns (string memory) {
-        return "1.0";
+        return "1.1";
     }
 }

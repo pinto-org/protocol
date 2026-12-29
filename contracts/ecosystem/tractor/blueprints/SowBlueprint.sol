@@ -22,7 +22,7 @@ contract SowBlueprint is SowBlueprintBase {
      */
     function sowBlueprint(
         SowBlueprintStruct calldata params
-    ) external payable whenFunctionNotPaused {
+    ) external payable whenFunctionNotPaused nonReentrant {
         _validateOperatorParams(params.opParams);
         _sowBlueprintInternal(params, address(0));
     }
@@ -97,7 +97,7 @@ contract SowBlueprint is SowBlueprintBase {
         }
     }
 
-    function version() external pure returns (string memory) {
+    function version() external pure virtual returns (string memory) {
         return "1.1.1";
     }
 }

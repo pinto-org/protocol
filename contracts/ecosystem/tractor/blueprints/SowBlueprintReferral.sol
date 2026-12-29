@@ -32,7 +32,7 @@ contract SowBlueprintReferral is SowBlueprintBase {
      */
     function sowBlueprintReferral(
         SowReferralBlueprintStruct calldata params
-    ) external payable whenFunctionNotPaused {
+    ) external payable whenFunctionNotPaused nonReentrant {
         _validateOperatorParams(params.params.opParams);
         _sowBlueprintInternal(params.params, params.referral);
     }

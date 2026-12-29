@@ -12,7 +12,75 @@ import {LibTractorHelpers} from "contracts/libraries/Silo/LibTractorHelpers.sol"
 import {MowPlantHarvestBlueprint} from "contracts/ecosystem/MowPlantHarvestBlueprint.sol";
 import {BlueprintBase} from "contracts/ecosystem/BlueprintBase.sol";
 import {LibTractor} from "contracts/libraries/LibTractor.sol";
+import {LibTractorPipe} from "contracts/libraries/LibTractorPipe.sol";
+import {InitAutoConvertAndTractorPipe} from "contracts/beanstalk/init/InitAutoConvertAndTractorPipe.sol";
+import {IDiamondCut} from "contracts/interfaces/IDiamondCut.sol";
+import {IBeanstalk} from "contracts/interfaces/IBeanstalk.sol";
 import "forge-std/console.sol";
+
+/// @dev Stands in for a blueprint that only withdraws. The library acts for the contract that calls it.
+contract WithdrawalBlueprint {
+    IBeanstalk private immutable beanstalk;
+    SiloHelpers private immutable siloHelpers;
+
+    constructor(address _beanstalk, SiloHelpers _siloHelpers) {
+        beanstalk = IBeanstalk(_beanstalk);
+        siloHelpers = _siloHelpers;
+    }
+
+    /// @param plan The plan to execute. If it is empty, the library syncs and plans.
+    function withdrawBeansFromSources(
+        address account,
+        uint8[] memory tokenIndices,
+        uint256 targetAmount,
+        LibSiloHelpers.FilterParams memory filterParams,
+        uint256 slippageRatio,
+        LibTransfer.To mode,
+        LibSiloHelpers.WithdrawalPlan memory plan
+    ) external returns (uint256) {
+        if (plan.sourceTokens.length != 0) {
+            return
+                LibSiloHelpers.executeWithdrawalPlan(
+                    beanstalk,
+                    siloHelpers,
+                    account,
+                    slippageRatio,
+                    mode,
+                    plan
+                );
+        }
+        return
+            _planAndWithdraw(
+                account,
+                tokenIndices,
+                targetAmount,
+                filterParams,
+                slippageRatio,
+                mode
+            );
+    }
+
+    function _planAndWithdraw(
+        address account,
+        uint8[] memory tokenIndices,
+        uint256 targetAmount,
+        LibSiloHelpers.FilterParams memory filterParams,
+        uint256 slippageRatio,
+        LibTransfer.To mode
+    ) private returns (uint256) {
+        return
+            LibSiloHelpers.withdrawBeansFromSources(
+                beanstalk,
+                siloHelpers,
+                account,
+                tokenIndices,
+                targetAmount,
+                filterParams,
+                slippageRatio,
+                mode
+            );
+    }
+}
 
 contract TractorTestHelper is TestHelper {
     // Add this at the top of the contract
@@ -20,6 +88,7 @@ contract TractorTestHelper is TestHelper {
     SowBlueprint internal sowBlueprint;
     SiloHelpers internal siloHelpers;
     MowPlantHarvestBlueprint internal mowPlantHarvestBlueprint;
+    WithdrawalBlueprint internal withdrawalBlueprint;
 
     uint256 public constant DEFAULT_FIELD_ID = 0;
     uint256 public constant PAYBACK_FIELD_ID = 1;
@@ -44,6 +113,91 @@ contract TractorTestHelper is TestHelper {
 
     function setMowPlantHarvestBlueprint(address _mowPlantHarvestBlueprint) internal {
         mowPlantHarvestBlueprint = MowPlantHarvestBlueprint(_mowPlantHarvestBlueprint);
+
+        bytes4[] memory calls = new bytes4[](4);
+        calls[0] = IBeanstalk.plant.selector;
+        calls[1] = IBeanstalk.harvest.selector;
+        calls[2] = IBeanstalk.deposit.selector;
+        calls[3] = IMockFBeanstalk.withdrawDeposit.selector;
+        approveTestTractorPipe(
+            _mowPlantHarvestBlueprint,
+            MowPlantHarvestBlueprint.mowPlantHarvestBlueprint.selector,
+            calls,
+            mowPlantHarvestBlueprint
+        );
+    }
+
+    /// @dev Deploys the WithdrawalBlueprint and approves it.
+    function approveWithdrawalTractorPipe() internal {
+        withdrawalBlueprint = new WithdrawalBlueprint(address(bs), siloHelpers);
+        address target = address(withdrawalBlueprint);
+        bytes4[] memory calls = new bytes4[](2);
+        calls[0] = IBeanstalk.withdrawDeposits.selector;
+        calls[1] = IBeanstalk.transferInternalTokenFrom.selector;
+        LibTractorPipe.Callback[] memory callbacks = new LibTractorPipe.Callback[](1);
+        callbacks[0] = LibTractorPipe.Callback(target, target.codehash, calls);
+
+        LibTractorPipe.Policy[] memory policies = new LibTractorPipe.Policy[](1);
+        policies[0] = LibTractorPipe.Policy(
+            target,
+            WithdrawalBlueprint.withdrawBeansFromSources.selector,
+            target.codehash,
+            callbacks
+        );
+        installTractorPipePolicies(policies);
+    }
+
+    function approveSowTractorPipe() internal {
+        bytes4[] memory calls = new bytes4[](2);
+        calls[0] = IBeanstalk.sowWithMin.selector;
+        calls[1] = IBeanstalk.sowWithReferral.selector;
+        approveTestTractorPipe(
+            address(sowBlueprint),
+            SowBlueprint.sowBlueprint.selector,
+            calls,
+            sowBlueprint
+        );
+    }
+
+    /// @dev Like the policies of a release: SiloHelpers and SiloRedemptionHelpers are in none.
+    function approveTestTractorPipe(
+        address target,
+        bytes4 entry,
+        bytes4[] memory calls,
+        BlueprintBase blueprint
+    ) internal {
+        LibTractorPipe.Callback[] memory callbacks = new LibTractorPipe.Callback[](2);
+
+        // The blueprint pays the tip and withdraws itself.
+        bytes4[] memory root = new bytes4[](6 + calls.length);
+        root[0] = IBeanstalk.tractorUser.selector;
+        root[1] = IBeanstalk.operator.selector;
+        root[2] = IBeanstalk.getCurrentBlueprintHash.selector;
+        root[3] = IBeanstalk.transferToken.selector;
+        root[4] = IBeanstalk.transferInternalTokenFrom.selector;
+        root[5] = IBeanstalk.withdrawDeposits.selector;
+        for (uint256 i; i < calls.length; ++i) root[6 + i] = calls[i];
+        callbacks[0] = LibTractorPipe.Callback(target, target.codehash, root);
+
+        address helper = address(blueprint.tractorHelpers());
+        bytes4[] memory tractor = new bytes4[](1);
+        tractor[0] = IBeanstalk.operator.selector;
+        callbacks[1] = LibTractorPipe.Callback(helper, helper.codehash, tractor);
+
+        LibTractorPipe.Policy[] memory policies = new LibTractorPipe.Policy[](1);
+        policies[0] = LibTractorPipe.Policy(target, entry, target.codehash, callbacks);
+        installTractorPipePolicies(policies);
+    }
+
+    function installTractorPipePolicies(LibTractorPipe.Policy[] memory policies) internal {
+        address initializer = address(new InitAutoConvertAndTractorPipe());
+        address owner = bs.owner();
+        vm.prank(owner);
+        IDiamondCut(address(bs)).diamondCut(
+            new IDiamondCut.FacetCut[](0),
+            initializer,
+            abi.encodeCall(InitAutoConvertAndTractorPipe.init, (address(0), "", policies))
+        );
     }
 
     function createRequisitionWithPipeCall(
@@ -248,9 +402,9 @@ contract TractorTestHelper is TestHelper {
         // Create the withdrawBeansFromSources pipe call
         IMockFBeanstalk.AdvancedPipeCall[] memory pipes = new IMockFBeanstalk.AdvancedPipeCall[](1);
         pipes[0] = IMockFBeanstalk.AdvancedPipeCall({
-            target: address(siloHelpers),
+            target: address(withdrawalBlueprint),
             callData: abi.encodeWithSelector(
-                SiloHelpers.withdrawBeansFromSources.selector,
+                WithdrawalBlueprint.withdrawBeansFromSources.selector,
                 account,
                 sourceTokenIndices,
                 withdrawAmount,

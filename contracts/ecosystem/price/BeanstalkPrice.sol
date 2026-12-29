@@ -7,6 +7,8 @@ import {WellPrice, P, C, ReservesType} from "./WellPrice.sol";
 contract BeanstalkPrice is WellPrice {
     using LibRedundantMath256 for uint256;
 
+    error NoUsableLiquidity();
+
     constructor(address beanstalk) WellPrice(beanstalk) {}
 
     struct Prices {
@@ -51,6 +53,7 @@ contract BeanstalkPrice is WellPrice {
             p.liquidity += p.ps[i].liquidity;
             p.deltaB += p.ps[i].deltaB;
         }
+        if (p.liquidity == 0) revert NoUsableLiquidity();
         p.price = p.price.div(p.liquidity);
     }
 

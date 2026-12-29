@@ -5,6 +5,7 @@ import {LibTransfer} from "contracts/libraries/Token/LibTransfer.sol";
 import {IBeanstalk} from "contracts/interfaces/IBeanstalk.sol";
 import {LibSiloHelpers} from "contracts/libraries/Silo/LibSiloHelpers.sol";
 import {SiloHelpers} from "contracts/ecosystem/tractor/utils/SiloHelpers.sol";
+import {IWell, IERC20} from "contracts/interfaces/basin/IWell.sol";
 import {BlueprintBase} from "./BlueprintBase.sol";
 
 /**
@@ -19,8 +20,26 @@ contract MowPlantHarvestBlueprint is BlueprintBase {
     uint256 public constant MINUTES_AFTER_SUNRISE = 55 minutes;
 
     /**
+     * @dev Maximum number of Plots the blueprint reads on-chain for one field. Up to this many,
+     * harvestable Plots are found on-chain, so that one execution harvests all of them. The
+     * limit bounds the gas of an execution.
+     */
+    uint256 public constant MAX_PLOTS_TO_SCAN = 500;
+
+    /**
+     * @dev Maximum number of harvestable Plots automatically selected on-chain across all
+     * configured fields in a single execution. This keeps an execution within
+     * the gas limit of a transaction. Exceeding this cap falls back to the
+     * operator's Plot list (with executions capped at once per order per Season).
+     */
+    uint256 public constant MAX_PLOTS_TO_HARVEST = 50;
+
+    /**
      * @dev Key for operator-provided harvest data in transient storage
      * The key format is: HARVEST_DATA_KEY + fieldId
+     * Only read for a field where the account holds more than MAX_PLOTS_TO_SCAN Plots or
+     * auto-harvestable Plots exceed MAX_PLOTS_TO_HARVEST. Executions are limited to once per
+     * order per Season via BlueprintBase._validateBlueprint.
      * Hash: 0x57c0c06c01076b3dedd361eef555163669978891b716ce6c5ef1355fc8ab5a36
      */
     uint256 public constant HARVEST_DATA_KEY =
@@ -63,7 +82,7 @@ contract MowPlantHarvestBlueprint is BlueprintBase {
      * @param minMowAmount The minimum total claimable stalk threshold to mow
      * @param minTwaDeltaB The minimum twaDeltaB to mow if the protocol
      * is close to starting the next season above the value target
-     * @param minPlantAmount The earned beans threshold to plant
+     * @param minPlantAmount The earned beans threshold to plant. A zero minimum accepts any positive balance.
      * @param fieldHarvestConfigs Array of field-specific harvest configurations
      * note: fieldHarvestConfigs should be sorted by fieldId to save gas
      * -----------------------------------------------------------
@@ -110,6 +129,8 @@ contract MowPlantHarvestBlueprint is BlueprintBase {
      */
     struct MowPlantHarvestLocalVars {
         address account;
+        bytes32 orderHash;
+        uint32 currentSeason;
         int256 totalBeanTip;
         uint256 totalHarvestedBeans;
         uint256 totalPlantedBeans;
@@ -137,23 +158,28 @@ contract MowPlantHarvestBlueprint is BlueprintBase {
      */
     function mowPlantHarvestBlueprint(
         MowPlantHarvestBlueprintStruct calldata params
-    ) external payable whenFunctionNotPaused {
+    ) external payable whenFunctionNotPaused nonReentrant {
         // Initialize local variables
         MowPlantHarvestLocalVars memory vars;
 
         // Validate
         vars.account = beanstalk.tractorUser();
+        vars.orderHash = beanstalk.getCurrentBlueprintHash();
+        IBeanstalk.Season memory time = beanstalk.time();
+        vars.currentSeason = time.current;
+        _validateBlueprint(vars.orderHash, vars.currentSeason);
 
         // get the user state from the protocol and validate against params
         (vars.shouldMow, vars.shouldPlant, vars.userFieldHarvestResults) = _getAndValidateUserState(
             vars.account,
-            beanstalk.time().timestamp,
+            time.timestamp,
             params
         );
 
         // validate order params and revert early if invalid
         _validateSourceTokens(params.mowPlantHarvestParams.sourceTokenIndices);
         _validateOperatorParams(params.opParams.baseOpParams);
+        _updateLastExecutedSeason(vars.orderHash, vars.currentSeason);
 
         // resolve tip address (defaults to operator if not set)
         address tipAddress = _resolveTipAddress(params.opParams.baseOpParams.tipAddress);
@@ -172,6 +198,11 @@ contract MowPlantHarvestBlueprint is BlueprintBase {
         // Plant if the conditions are met
         if (vars.shouldPlant) {
             (vars.totalPlantedBeans, vars.plantedStem) = beanstalk.plant();
+            require(
+                vars.totalPlantedBeans > 0 &&
+                    vars.totalPlantedBeans >= params.mowPlantHarvestParams.minPlantAmount,
+                "MowPlantHarvestBlueprint: Planted amount below minimum threshold"
+            );
             vars.totalBeanTip += params.opParams.plantTipAmount;
         }
 
@@ -185,9 +216,10 @@ contract MowPlantHarvestBlueprint is BlueprintBase {
                     LibTransfer.To.INTERNAL
                 );
 
-                // Validate post-harvest: revert if harvested amount is below minimum threshold
+                // Validate post-harvest: revert if harvested amount is zero or below minimum threshold
                 require(
-                    harvestedBeans >= vars.userFieldHarvestResults[i].minHarvestAmount,
+                    harvestedBeans > 0 &&
+                        harvestedBeans >= vars.userFieldHarvestResults[i].minHarvestAmount,
                     "MowPlantHarvestBlueprint: Harvested amount below minimum threshold"
                 );
 
@@ -248,7 +280,9 @@ contract MowPlantHarvestBlueprint is BlueprintBase {
             totalClaimableStalk,
             previousSeasonTimestamp
         );
-        shouldPlant = totalPlantableBeans >= params.mowPlantHarvestParams.minPlantAmount;
+        shouldPlant =
+            totalPlantableBeans > 0 &&
+            totalPlantableBeans >= params.mowPlantHarvestParams.minPlantAmount;
 
         require(
             shouldMow || shouldPlant || userFieldHarvestResults.length > 0,
@@ -276,13 +310,18 @@ contract MowPlantHarvestBlueprint is BlueprintBase {
 
         // if the totalDeltaB and totalClaimableStalk are both greater than the min amount, return true
         // This also guards against double dipping the blueprint after planting or harvesting since stalk will be 0
-        return totalClaimableStalk > minMowAmount && beanstalk.totalDeltaB() > int256(minTwaDeltaB);
+        int256 deltaB = beanstalk.totalDeltaB();
+        return totalClaimableStalk > minMowAmount && deltaB > 0 && uint256(deltaB) > minTwaDeltaB;
     }
 
     /**
      * @notice helper function to get the user state to compare against parameters
-     * @dev Uses operator-provided harvest data from transient storage.
-     * If no data is provided for a field, treats it as no harvestable pods.
+     * @dev For a field where the account holds at most MAX_PLOTS_TO_SCAN Plots and cumulative
+     * harvestable Plots across fields stay within MAX_PLOTS_TO_HARVEST, harvestable Plots are
+     * read on-chain and all of them are harvested; the field is skipped while they are below
+     * minHarvestAmount. Above either cap, the operator-provided Plot list is used (with
+     * executions limited to once per order per Season by BlueprintBase), and minHarvestAmount
+     * is checked after harvesting.
      * Increasing the total claimable stalk when planting or harvesting does not really matter
      * since we mow by default if we plant or harvest.
      */
@@ -312,32 +351,49 @@ contract MowPlantHarvestBlueprint is BlueprintBase {
         // check if user has plantable beans
         totalPlantableBeans = beanstalk.balanceOfEarnedBeans(account);
 
-        // for every field id, read operator-provided harvest data via dynamic calldata
+        // Deduplicate signed field entries before planning so the same field is never harvested twice,
+        // taking the highest signed minHarvestAmount when a fieldId is repeated.
+        fieldHarvestConfigs = _deduplicateFieldHarvestConfigs(fieldHarvestConfigs);
+
+        // for every field id, find the Plots to harvest
         userFieldHarvestResults = new UserFieldHarvestResults[](fieldHarvestConfigs.length);
         uint256 index;
+        uint256 remainingHarvestSlots = MAX_PLOTS_TO_HARVEST;
         for (uint256 i = 0; i < fieldHarvestConfigs.length; i++) {
             uint256 fieldId = fieldHarvestConfigs[i].fieldId;
-
-            // Read operator-provided data from transient storage
-            bytes memory operatorData = beanstalk.getTractorData(HARVEST_DATA_KEY + fieldId);
-
-            // Skip if operator didn't provide data for this field
-            if (operatorData.length == 0) {
-                continue;
+            uint256[] memory harvestablePlots;
+            bool useOperatorList = beanstalk.getPlotIndexesLengthFromAccount(account, fieldId) >
+                MAX_PLOTS_TO_SCAN ||
+                remainingHarvestSlots == 0;
+            if (!useOperatorList) {
+                // Harvest every Plot that is at least partially harvestable, up to the remaining cap
+                uint256 harvestablePods;
+                bool exceededHarvestCap;
+                (harvestablePlots, harvestablePods, exceededHarvestCap) = _getHarvestablePlots(
+                    account,
+                    fieldId,
+                    remainingHarvestSlots
+                );
+                if (exceededHarvestCap) {
+                    useOperatorList = true;
+                } else {
+                    // Skip the field until its harvestable Pods reach the signed minimum
+                    if (harvestablePods < fieldHarvestConfigs[i].minHarvestAmount) continue;
+                    remainingHarvestSlots -= harvestablePlots.length;
+                }
             }
-
-            // Decode operator-provided harvestable plot indexes
-            uint256[] memory harvestablePlotIndexes = abi.decode(operatorData, (uint256[]));
-
-            // Skip if operator provided empty array
-            if (harvestablePlotIndexes.length == 0) {
-                continue;
+            if (useOperatorList) {
+                // Too many Plots to read or harvest on-chain: use the operator's list
+                bytes memory operatorData = beanstalk.getTractorData(HARVEST_DATA_KEY + fieldId);
+                if (operatorData.length == 0) continue;
+                harvestablePlots = abi.decode(operatorData, (uint256[]));
             }
+            if (harvestablePlots.length == 0) continue;
 
             userFieldHarvestResults[index] = UserFieldHarvestResults({
                 fieldId: fieldId,
                 minHarvestAmount: fieldHarvestConfigs[i].minHarvestAmount,
-                harvestablePlots: harvestablePlotIndexes
+                harvestablePlots: harvestablePlots
             });
             index++;
         }
@@ -347,6 +403,84 @@ contract MowPlantHarvestBlueprint is BlueprintBase {
         }
 
         return (totalClaimableStalk, totalPlantableBeans, userFieldHarvestResults);
+    }
+
+    /**
+     * @notice Deduplicates signed field harvest configurations by `fieldId`, retaining the
+     * maximum `minHarvestAmount` for any repeated `fieldId`.
+     */
+    function _deduplicateFieldHarvestConfigs(
+        FieldHarvestConfig[] memory configs
+    ) internal pure returns (FieldHarvestConfig[] memory normalized) {
+        normalized = new FieldHarvestConfig[](configs.length);
+        uint256 uniqueCount;
+        for (uint256 i = 0; i < configs.length; i++) {
+            uint256 fieldId = configs[i].fieldId;
+            uint256 minHarvestAmount = configs[i].minHarvestAmount;
+            bool found;
+            for (uint256 j = 0; j < uniqueCount; j++) {
+                if (normalized[j].fieldId == fieldId) {
+                    if (minHarvestAmount > normalized[j].minHarvestAmount) {
+                        normalized[j].minHarvestAmount = minHarvestAmount;
+                    }
+                    found = true;
+                    break;
+                }
+            }
+            if (!found) {
+                normalized[uniqueCount] = FieldHarvestConfig({
+                    fieldId: fieldId,
+                    minHarvestAmount: minHarvestAmount
+                });
+                uniqueCount++;
+            }
+        }
+        assembly {
+            mstore(normalized, uniqueCount)
+        }
+    }
+
+    /**
+     * @notice Returns every Plot of `account` in `fieldId` that is at least partially
+     * harvestable, and the total Pods harvestable from them, unless more than
+     * `maxPlotsToHarvest` harvestable Plots are found.
+     * @dev Harvesting moves through the Pod line in order, so a Plot is harvestable exactly
+     * when its index is below the field's harvestable index. Exits early and sets
+     * `exceededHarvestCap` if more than `maxPlotsToHarvest` harvestable Plots exist so dust
+     * Plots cannot push harvesting over the transaction gas limit.
+     */
+    function _getHarvestablePlots(
+        address account,
+        uint256 fieldId,
+        uint256 maxPlotsToHarvest
+    )
+        internal
+        view
+        returns (
+            uint256[] memory harvestablePlots,
+            uint256 harvestablePods,
+            bool exceededHarvestCap
+        )
+    {
+        harvestablePlots = beanstalk.getPlotIndexesFromAccount(account, fieldId);
+        uint256 harvestableIndex = beanstalk.harvestableIndex(fieldId);
+        uint256 count;
+        for (uint256 i = 0; i < harvestablePlots.length; i++) {
+            uint256 plotIndex = harvestablePlots[i];
+            if (plotIndex >= harvestableIndex) continue;
+            if (count == maxPlotsToHarvest) {
+                return (new uint256[](0), 0, true);
+            }
+            uint256 pods = beanstalk.plot(account, fieldId, plotIndex);
+            uint256 harvestableFromPlot = harvestableIndex - plotIndex;
+            harvestablePods += harvestableFromPlot < pods ? harvestableFromPlot : pods;
+            // compact in place; count <= i so no unread entry is overwritten
+            harvestablePlots[count] = plotIndex;
+            count++;
+        }
+        assembly {
+            mstore(harvestablePlots, count)
+        }
     }
 
     /**
@@ -372,18 +506,39 @@ contract MowPlantHarvestBlueprint is BlueprintBase {
         uint256 maxGrownStalkPerBdv,
         uint256 slippageRatio
     ) internal {
+        // When tip is zero or negative (operator pays publisher), no withdrawal is needed.
+        // Transfer any operator-paid tip first so it arrives in `account`'s INTERNAL balance
+        // before depositing harvested beans + negative tip together.
+        if (totalBeanTip <= 0) {
+            _tip(account, tipAddress, totalBeanTip);
+
+            uint256 toDeposit = totalHarvestedBeans +
+                (totalBeanTip < 0 ? uint256(-totalBeanTip) : 0);
+            if (toDeposit > 0) {
+                beanstalk.deposit(beanToken, toDeposit, LibTransfer.From.INTERNAL);
+            }
+            return;
+        }
+
+        uint256 tipAmount = uint256(totalBeanTip);
+
         // Check if tip source is Bean - enables direct use of harvested/planted beans
         bool tipWithBean = _resolvedSourceIsBean(sourceTokenIndices);
 
         if (tipWithBean) {
             // Bean tip flow: use harvested/planted beans directly without extra withdrawals
-            int256 toDeposit = int256(totalHarvestedBeans) - totalBeanTip;
+            if (totalHarvestedBeans < tipAmount) {
+                uint256 neededFromPlanted = tipAmount - totalHarvestedBeans;
+                uint256 withdrawFromPlanted = 0;
 
-            if (toDeposit < 0) {
-                uint256 neededFromPlanted = uint256(-toDeposit);
-                uint256 withdrawFromPlanted = neededFromPlanted < totalPlantedBeans
-                    ? neededFromPlanted
-                    : totalPlantedBeans;
+                if (
+                    totalPlantedBeans > 0 &&
+                    _isPlantedCrateEligible(account, plantedStem, maxGrownStalkPerBdv)
+                ) {
+                    withdrawFromPlanted = neededFromPlanted < totalPlantedBeans
+                        ? neededFromPlanted
+                        : totalPlantedBeans;
+                }
 
                 if (withdrawFromPlanted > 0) {
                     beanstalk.withdrawDeposit(
@@ -405,20 +560,15 @@ contract MowPlantHarvestBlueprint is BlueprintBase {
                         slippageRatio
                     );
                 }
+            } else if (totalHarvestedBeans > tipAmount) {
+                beanstalk.deposit(
+                    beanToken,
+                    totalHarvestedBeans - tipAmount,
+                    LibTransfer.From.INTERNAL
+                );
             }
 
-            if (toDeposit > 0) {
-                beanstalk.deposit(beanToken, uint256(toDeposit), LibTransfer.From.INTERNAL);
-            }
-
-            tractorHelpers.tip(
-                beanToken,
-                account,
-                tipAddress,
-                totalBeanTip,
-                LibTransfer.From.INTERNAL,
-                LibTransfer.To.INTERNAL
-            );
+            _tip(account, tipAddress, totalBeanTip);
         } else {
             // Non-Bean source: deposit harvested beans back, then withdraw tip from user's deposits
             if (totalHarvestedBeans > 0) {
@@ -428,20 +578,33 @@ contract MowPlantHarvestBlueprint is BlueprintBase {
             _withdrawBeansOnly(
                 account,
                 sourceTokenIndices,
-                uint256(totalBeanTip),
+                tipAmount,
                 maxGrownStalkPerBdv,
                 slippageRatio
             );
 
-            tractorHelpers.tip(
-                beanToken,
-                account,
-                tipAddress,
-                totalBeanTip,
-                LibTransfer.From.INTERNAL,
-                LibTransfer.To.INTERNAL
-            );
+            _tip(account, tipAddress, totalBeanTip);
         }
+    }
+
+    function _isPlantedCrateEligible(
+        address account,
+        int96 plantedStem,
+        uint256 maxGrownStalkPerBdv
+    ) internal view returns (bool) {
+        // Use the merged crate's actual Grown Stalk per BDV (matches SiloHelpers._growthStem),
+        // since Auto Convert can place an adjusted deposit at the same mature stem.
+        (, uint256 plantedBdv) = beanstalk.getDeposit(account, beanToken, plantedStem);
+        if (plantedBdv > 0) {
+            uint256 actualGrownStalkPerBdv = beanstalk.grownStalkForDeposit(
+                account,
+                beanToken,
+                plantedStem
+            ) / plantedBdv;
+            return actualGrownStalkPerBdv <= maxGrownStalkPerBdv;
+        }
+        int256 plantedGrowth = int256(beanstalk.stemTipForToken(beanToken)) - int256(plantedStem);
+        return plantedGrowth <= 0 || uint256(plantedGrowth) <= maxGrownStalkPerBdv;
     }
 
     /**
@@ -465,6 +628,10 @@ contract MowPlantHarvestBlueprint is BlueprintBase {
             maxGrownStalkPerBdv
         );
 
+        // Resolve and sync eligible candidate Wells BEFORE planning so stale pre-sync quotes
+        // cannot omit a usable Well or prematurely reject tip funding.
+        _syncCandidateWells(account, sourceTokenIndices, beanToken, address(beanstalk));
+
         // Get withdrawal plan for the needed amount
         LibSiloHelpers.WithdrawalPlan memory withdrawalPlan = siloHelpers.getWithdrawalPlan(
             account,
@@ -473,16 +640,111 @@ contract MowPlantHarvestBlueprint is BlueprintBase {
             filterParams
         );
 
+        // Sync any unsynced LP Wells and re-plan until every Well in the final plan is synced
+        uint256 maxSyncPasses = beanstalk.getWhitelistStatuses().length;
+        for (uint256 i = 0; i < maxSyncPasses; i++) {
+            if (!_syncUnsyncedWells(withdrawalPlan.sourceTokens, beanToken, address(beanstalk))) {
+                break;
+            }
+            withdrawalPlan = siloHelpers.getWithdrawalPlan(
+                account,
+                sourceTokenIndices,
+                amount,
+                filterParams
+            );
+        }
+
+        require(
+            withdrawalPlan.totalAvailableBeans >= amount,
+            "MowPlantHarvestBlueprint: Insufficient tip beans"
+        );
+
         // Execute the withdrawal plan
-        siloHelpers.withdrawBeansFromSources(
+        uint256 amountWithdrawn = LibSiloHelpers.executeWithdrawalPlan(
+            beanstalk,
+            siloHelpers,
             account,
-            sourceTokenIndices,
-            amount,
-            filterParams,
             slippageRatio,
             LibTransfer.To.INTERNAL,
             withdrawalPlan
         );
+
+        require(amountWithdrawn >= amount, "MowPlantHarvestBlueprint: Insufficient tip beans");
+    }
+
+    /**
+     * @notice Resolves and syncs any unsynced LP Wells eligible to fund `account` before planning
+     */
+    function _syncCandidateWells(
+        address account,
+        uint8[] memory sourceTokenIndices,
+        address _beanToken,
+        address protocol
+    ) internal {
+        if (sourceTokenIndices.length == 0) return;
+
+        IBeanstalk.WhitelistStatus[] memory ws = beanstalk.getWhitelistStatuses();
+        uint8 firstIdx = sourceTokenIndices[0];
+        if (
+            firstIdx == siloHelpers.LOWEST_PRICE_STRATEGY() ||
+            firstIdx == siloHelpers.LOWEST_SEED_STRATEGY()
+        ) {
+            for (uint256 i = 0; i < ws.length; i++) {
+                if (!ws[i].isWhitelisted) continue;
+                address well = ws[i].token;
+                if (well == address(0) || well == _beanToken) continue;
+                if (beanstalk.getTokenDepositIdsForAccountPrefix(account, well, 1).length == 0)
+                    continue;
+                _syncWellIfUnsynced(well, protocol);
+            }
+        } else {
+            for (uint256 i = 0; i < sourceTokenIndices.length; i++) {
+                if (sourceTokenIndices[i] >= ws.length) continue;
+                address well = ws[sourceTokenIndices[i]].token;
+                if (well == address(0) || well == _beanToken) continue;
+                if (beanstalk.getTokenDepositIdsForAccountPrefix(account, well, 1).length == 0)
+                    continue;
+                _syncWellIfUnsynced(well, protocol);
+            }
+        }
+    }
+
+    /**
+     * @notice Syncs any non-Bean Wells whose on-chain token balances differ from stored reserves
+     */
+    function _syncUnsyncedWells(
+        address[] memory sourceTokens,
+        address _beanToken,
+        address protocol
+    ) internal returns (bool anySynced) {
+        for (uint256 i = 0; i < sourceTokens.length; i++) {
+            address well = sourceTokens[i];
+            if (well == address(0) || well == _beanToken) continue;
+            if (_syncWellIfUnsynced(well, protocol)) {
+                anySynced = true;
+            }
+        }
+    }
+
+    function _syncWellIfUnsynced(address well, address protocol) internal returns (bool) {
+        try IWell(well).tokens() returns (IERC20[] memory tokens) {
+            try IWell(well).getReserves() returns (uint256[] memory reserves) {
+                for (uint256 j = 0; j < tokens.length && j < reserves.length; j++) {
+                    try tokens[j].balanceOf(well) returns (uint256 bal) {
+                        if (bal != reserves[j]) {
+                            try IWell(well).sync(protocol, 0) {
+                                return true;
+                            } catch {
+                                return false;
+                            }
+                        }
+                    } catch {
+                        return false;
+                    }
+                }
+            } catch {}
+        } catch {}
+        return false;
     }
 
     /**
@@ -492,30 +754,23 @@ contract MowPlantHarvestBlueprint is BlueprintBase {
      * @return True if the first resolved source token is Bean
      */
     function _resolvedSourceIsBean(uint8[] memory sourceTokenIndices) internal view returns (bool) {
-        uint8 firstIdx = sourceTokenIndices[0];
+        uint8 resolvedIdx = sourceTokenIndices[0];
 
-        // Direct index - check if it points to Bean
-        if (firstIdx < siloHelpers.LOWEST_PRICE_STRATEGY()) {
-            address[] memory tokens = siloHelpers.getWhitelistStatusAddresses();
-            if (firstIdx >= tokens.length) return false;
-            return tokens[firstIdx] == beanToken;
-        }
-
-        if (firstIdx == siloHelpers.LOWEST_PRICE_STRATEGY()) {
+        if (resolvedIdx == siloHelpers.LOWEST_PRICE_STRATEGY()) {
             // For price strategy, check if Bean is the lowest priced token
             (uint8[] memory priceIndices, ) = tractorHelpers.getTokensAscendingPrice();
             if (priceIndices.length == 0) return false;
-            address[] memory tokens = siloHelpers.getWhitelistStatusAddresses();
-            if (priceIndices[0] >= tokens.length) return false;
-            return tokens[priceIndices[0]] == beanToken;
+            resolvedIdx = priceIndices[0];
+        } else if (resolvedIdx == siloHelpers.LOWEST_SEED_STRATEGY()) {
+            // For seed strategy, check if Bean is the lowest seeded active whitelisted token
+            (uint8[] memory seedIndices, ) = tractorHelpers.getTokensAscendingSeeds();
+            if (seedIndices.length == 0) return false;
+            resolvedIdx = seedIndices[0];
         }
 
-        if (firstIdx == siloHelpers.LOWEST_SEED_STRATEGY()) {
-            // For seed strategy, check if Bean is the lowest seeded token
-            (address lowestSeedToken, ) = tractorHelpers.getLowestSeedToken();
-            return lowestSeedToken == beanToken;
-        }
-
-        return false;
+        // Direct or resolved index - check if it points to Bean
+        address[] memory tokens = siloHelpers.getWhitelistStatusAddresses();
+        if (resolvedIdx >= tokens.length) return false;
+        return tokens[resolvedIdx] == beanToken;
     }
 }

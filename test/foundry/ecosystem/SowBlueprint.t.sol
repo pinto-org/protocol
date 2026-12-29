@@ -3,13 +3,12 @@ pragma solidity >=0.6.0 <0.9.0;
 pragma abicoder v2;
 
 import {TestHelper, LibTransfer, C, IMockFBeanstalk} from "test/foundry/utils/TestHelper.sol";
-import {MockToken} from "contracts/mocks/MockToken.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {TractorHelpers} from "contracts/ecosystem/tractor/utils/TractorHelpers.sol";
 import {SowBlueprint} from "contracts/ecosystem/tractor/blueprints/SowBlueprint.sol";
 import {SowBlueprintBase} from "contracts/ecosystem/tractor/blueprints/SowBlueprintBase.sol";
+import {BlueprintBase} from "contracts/ecosystem/BlueprintBase.sol";
 import {PriceManipulation} from "contracts/ecosystem/tractor/utils/PriceManipulation.sol";
-import {Ownable} from "@openzeppelin/contracts/access/Ownable.sol";
 import {TractorTestHelper} from "test/foundry/utils/TractorTestHelper.sol";
 import {BeanstalkPrice} from "contracts/ecosystem/price/BeanstalkPrice.sol";
 import {IBeanstalk} from "contracts/interfaces/IBeanstalk.sol";
@@ -71,6 +70,7 @@ contract SowBlueprintTest is TractorTestHelper {
         setTractorHelpers(address(tractorHelpers));
         setSowBlueprintv0(address(sowBlueprint));
         setSiloHelpers(address(siloHelpers));
+        approveSowTractorPipe();
 
         addLiquidityToWell(
             BEAN_ETH_WELL,
@@ -163,8 +163,8 @@ contract SowBlueprintTest is TractorTestHelper {
 
             // Expect the OperatorReward event to be emitted with correct parameters
             vm.expectEmit(true, true, true, true);
-            emit TractorHelpers.OperatorReward(
-                TractorHelpers.RewardType.ERC20,
+            emit BlueprintBase.OperatorReward(
+                BlueprintBase.RewardType.ERC20,
                 state.user,
                 state.operator,
                 state.beanToken,
@@ -379,8 +379,8 @@ contract SowBlueprintTest is TractorTestHelper {
 
             // Expect the OperatorReward event to be emitted with negative tip amount
             vm.expectEmit(true, true, true, true);
-            emit TractorHelpers.OperatorReward(
-                TractorHelpers.RewardType.ERC20,
+            emit BlueprintBase.OperatorReward(
+                BlueprintBase.RewardType.ERC20,
                 state.user,
                 state.operator,
                 state.beanToken,
@@ -478,11 +478,11 @@ contract SowBlueprintTest is TractorTestHelper {
                 "Should sow all available beans (1000 BEAN minus tip) "
             );
 
-            // Verify the counter was updated correctly, there should be 210 left to sow, because we took the user's 1000 beans, sowed 990, tipped 10.
+            // Verify the counter was marked complete (type(uint256).max) since 210e6 remaining < 500e6 minAmountToSowPerSeason
             assertEq(
                 sowBlueprint.getPintosLeftToSow(req.blueprintHash),
-                200e6 + uint256(state.tipAmount),
-                "Counter not correct"
+                type(uint256).max,
+                "Counter should be max uint256 when remaining < minAmountToSowPerSeason"
             );
         }
 

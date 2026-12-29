@@ -2,13 +2,35 @@
 pragma solidity ^0.8.20;
 
 import {IBeanstalk} from "contracts/interfaces/IBeanstalk.sol";
+import {IWell, IERC20} from "contracts/interfaces/basin/IWell.sol";
+import {IPintoFeeWell} from "contracts/interfaces/basin/IPintoFeeWell.sol";
+import {ISiloRedemption} from "contracts/interfaces/ISiloRedemption.sol";
+import {LibTransfer} from "contracts/libraries/Token/LibTransfer.sol";
+import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
+
+/// @notice The functions of the SiloHelpers contract that a withdrawal uses.
+interface ISiloHelpers {
+    function getWithdrawalPlan(
+        address account,
+        uint8[] memory tokenIndices,
+        uint256 targetAmount,
+        LibSiloHelpers.FilterParams memory filterParams
+    ) external view returns (LibSiloHelpers.WithdrawalPlan memory plan);
+
+    function isValidSlippage(address token, uint256 slippageRatio) external returns (bool);
+}
 
 /**
- * @title LibTractorHelpers
+ * @title LibSiloHelpers
  * @author FordPinto, Frijo
  * @notice Library with helper functions for Silo operations
  */
 library LibSiloHelpers {
+    error CombinedLpExceedsSettleableReserves(address well, uint256 totalLp);
+
+    // Same as in SiloHelpers. The two highest indices name a strategy instead of a token.
+    uint8 private constant LOWEST_SEED_STRATEGY = type(uint8).max - 1;
+
     enum Mode {
         USE, // 0 - use low stalk deposits
         OMIT, // 1 - omit low stalk deposits
@@ -53,6 +75,7 @@ library LibSiloHelpers {
         uint256[] tempAvailableBeans;
         uint256 totalSourceTokens;
         address token;
+        address beanToken;
         int96[] stems;
         uint256[] amounts;
     }
@@ -75,6 +98,7 @@ library LibSiloHelpers {
 
         // Initialize the struct with shared variables
         CombineWithdrawalPlansStruct memory vars;
+        vars.beanToken = beanstalk.getBeanToken();
 
         // Initialize arrays for the combined plan with maximum possible size
         vars.tempSourceTokens = new address[](whitelistStatuses.length);
@@ -184,6 +208,29 @@ library LibSiloHelpers {
             vars.tempStems[vars.totalSourceTokens] = vars.stems;
             vars.tempAmounts[vars.totalSourceTokens] = vars.amounts;
 
+            // Re-quote aggregate LP withdrawal so non-linear price impact cannot exceed executable output,
+            // and reject merged LP amounts that would drain the Well's Pinto reserve at settlement.
+            if (vars.token != vars.beanToken) {
+                uint256 totalLp = 0;
+                for (uint256 m = 0; m < seenStemsCount; m++) {
+                    totalLp += vars.amounts[m];
+                }
+                if (totalLp == 0) {
+                    vars.tempAvailableBeans[vars.totalSourceTokens] = 0;
+                } else {
+                    uint256 quoted = _quoteSettleableCombinedLp(
+                        beanstalk,
+                        vars.token,
+                        vars.beanToken,
+                        totalLp
+                    );
+                    vars.tempAvailableBeans[vars.totalSourceTokens] = Math.min(
+                        vars.tempAvailableBeans[vars.totalSourceTokens],
+                        quoted
+                    );
+                }
+            }
+
             // Add to total available beans
             combinedPlan.totalAvailableBeans += vars.tempAvailableBeans[vars.totalSourceTokens];
 
@@ -205,6 +252,305 @@ library LibSiloHelpers {
         }
 
         return combinedPlan;
+    }
+
+    function _quoteSettleableCombinedLp(
+        IBeanstalk beanstalk,
+        address well,
+        address beanToken,
+        uint256 totalLp
+    ) private view returns (uint256 quoted) {
+        uint256 totalSupply = IERC20(well).totalSupply();
+        if (totalSupply == 0 || totalLp >= totalSupply) {
+            revert CombinedLpExceedsSettleableReserves(well, totalLp);
+        }
+
+        uint256[] memory reserves = IWell(well).getReserves();
+        uint256 beanIndex = beanstalk.getBeanIndex(IWell(well).tokens());
+        if (beanIndex >= reserves.length || reserves[beanIndex] <= 1) {
+            revert CombinedLpExceedsSettleableReserves(well, totalLp);
+        }
+
+        try IWell(well).getRemoveLiquidityOneTokenOut(totalLp, IERC20(beanToken)) returns (
+            uint256 out
+        ) {
+            if (out == 0 || out >= reserves[beanIndex]) {
+                revert CombinedLpExceedsSettleableReserves(well, totalLp);
+            }
+            quoted = out;
+        } catch {
+            revert CombinedLpExceedsSettleableReserves(well, totalLp);
+        }
+
+        (bool feeOk, bytes memory feeData) = well.staticcall(
+            abi.encodeCall(IPintoFeeWell.getRemovePintoLiquidityFromProtocolOut, (totalLp))
+        );
+        if (feeOk && feeData.length >= 32) {
+            uint256 grossOut = abi.decode(feeData, (uint256));
+            if (grossOut >= reserves[beanIndex]) {
+                revert CombinedLpExceedsSettleableReserves(well, totalLp);
+            }
+        }
+    }
+
+    /**
+     * @notice Withdraws beans from multiple sources in order until the target amount is fulfilled
+     * @dev Syncs the Wells and plans first. See {executeWithdrawalPlan} if there is a plan already.
+     * @param beanstalk The protocol of the blueprint
+     * @param siloHelpers The SiloHelpers of the blueprint, which plan and check prices
+     * @param account The account to withdraw from
+     * @param tokenIndices Array of indices corresponding to whitelisted tokens to try as sources.
+     * Special cases when array length is 1:
+     * - If value is LOWEST_PRICE_STRATEGY (uint8.max): Use tokens in ascending price order
+     * - If value is LOWEST_SEED_STRATEGY (uint8.max - 1): Use tokens in ascending seed order
+     * @param targetAmount The total amount of beans to withdraw
+     * @param filterParams Contains minStem, excludeGerminatingDeposits, lowPriorityStemThreshold, excludeBean, and maxGrownStalkPerBdv
+     * @param slippageRatio The price slippage ratio for a lp token withdrawal, between the instantaneous price and the current price
+     * @param mode The transfer mode for sending tokens back to user
+     * @return amountWithdrawn The total amount of beans withdrawn
+     */
+    function withdrawBeansFromSources(
+        IBeanstalk beanstalk,
+        ISiloHelpers siloHelpers,
+        address account,
+        uint8[] memory tokenIndices,
+        uint256 targetAmount,
+        FilterParams memory filterParams,
+        uint256 slippageRatio,
+        LibTransfer.To mode
+    ) external returns (uint256 amountWithdrawn) {
+        // Sync eligible candidate Wells BEFORE planning so stale pre-sync quotes cannot omit a
+        // usable Well or revert before syncing.
+        _syncCandidateWells(beanstalk, account, tokenIndices);
+        WithdrawalPlan memory plan = siloHelpers.getWithdrawalPlan(
+            account,
+            tokenIndices,
+            targetAmount,
+            filterParams
+        );
+        uint256 maxSyncPasses = beanstalk.getWhitelistStatuses().length;
+        for (uint256 pass = 0; pass < maxSyncPasses; pass++) {
+            if (!_syncUnsyncedWells(beanstalk, plan.sourceTokens)) break;
+            plan = siloHelpers.getWithdrawalPlan(account, tokenIndices, targetAmount, filterParams);
+        }
+        return executeWithdrawalPlan(beanstalk, siloHelpers, account, slippageRatio, mode, plan);
+    }
+
+    /**
+     * @notice Withdraws the Deposits of a plan as beans
+     * @dev Runs in the blueprint that calls it, so that the Diamond sees the blueprint as the caller.
+     * The blueprint is the contract that the Tractor Pipe policy covers.
+     * This is a delegatecall: SiloHelpers is only called, its storage is never read here.
+     * The LP and Beans of a withdrawal pass through the blueprint. It burns all LP that it receives and
+     * passes on what the Well paid out, so nothing stays there, and Beans it already held are not touched.
+     * @param beanstalk The protocol of the blueprint
+     * @param siloHelpers The SiloHelpers of the blueprint, which check prices
+     * @param account The account to withdraw from
+     * @param slippageRatio The price slippage ratio for a lp token withdrawal, between the instantaneous price and the current price
+     * @param mode The transfer mode for sending tokens back to user
+     * @param plan The withdrawal plan to use
+     * @return amountWithdrawn The total amount of beans withdrawn
+     */
+    function executeWithdrawalPlan(
+        IBeanstalk beanstalk,
+        ISiloHelpers siloHelpers,
+        address account,
+        uint256 slippageRatio,
+        LibTransfer.To mode,
+        WithdrawalPlan memory plan
+    ) public returns (uint256 amountWithdrawn) {
+        address beanToken = beanstalk.getBeanToken();
+        for (uint256 i = 0; i < plan.sourceTokens.length; i++) {
+            // If source is bean token, withdraw directly
+            if (plan.sourceTokens[i] == beanToken) {
+                beanstalk.withdrawDeposits(beanToken, plan.stems[i], plan.amounts[i], mode);
+                amountWithdrawn += plan.availableBeans[i];
+            } else {
+                // Check for price manipulation in the Well
+                require(
+                    siloHelpers.isValidSlippage(plan.sourceTokens[i], slippageRatio),
+                    "Price manipulation detected"
+                );
+                amountWithdrawn += _withdrawLpAsBeans(beanstalk, beanToken, account, mode, plan, i);
+            }
+        }
+    }
+
+    /**
+     * @notice Withdraws the Deposits of a plan as Pinto to the internal balance of the publisher, and
+     * redeems LP without the fee of the Well.
+     * @dev Internal for the same reason as in {executeWithdrawalPlan}: the blueprint itself must act.
+     * @return received The increase of the publisher's internal balance
+     */
+    function redeemBeansFromSources(
+        IBeanstalk beanstalk,
+        ISiloHelpers siloHelpers,
+        address account,
+        uint256 slippageRatio,
+        WithdrawalPlan memory plan
+    ) internal returns (uint256 received) {
+        // Outside of an order the hash is 1, and the user is the caller: the blueprint.
+        require(
+            uint256(beanstalk.getCurrentBlueprintHash()) > 1 && beanstalk.tractorUser() == account,
+            "Redemption: active publisher required"
+        );
+        uint256 length = plan.sourceTokens.length;
+        require(
+            length != 0 &&
+                length == plan.stems.length &&
+                length == plan.amounts.length &&
+                length == plan.availableBeans.length,
+            "Redemption: invalid plan"
+        );
+        address beanToken = beanstalk.getBeanToken();
+        uint256 beforeBalance = beanstalk.getInternalBalance(account, beanToken);
+        for (uint256 i; i < length; ++i) {
+            if (plan.sourceTokens[i] == beanToken) {
+                beanstalk.withdrawDeposits(
+                    beanToken,
+                    plan.stems[i],
+                    plan.amounts[i],
+                    LibTransfer.To.INTERNAL
+                );
+            } else {
+                require(
+                    siloHelpers.isValidSlippage(plan.sourceTokens[i], slippageRatio),
+                    "Price manipulation detected"
+                );
+                ISiloRedemption(address(beanstalk)).redeemDepositsToPinto(
+                    plan.sourceTokens[i],
+                    plan.stems[i],
+                    plan.amounts[i],
+                    plan.availableBeans[i],
+                    block.timestamp,
+                    LibTransfer.To.INTERNAL
+                );
+            }
+        }
+        received = beanstalk.getInternalBalance(account, beanToken) - beforeBalance;
+        require(received >= plan.totalAvailableBeans, "Redemption: insufficient receipt");
+    }
+
+    /// @dev Withdraws the LP Deposits of source `i` and removes their liquidity as Beans.
+    function _withdrawLpAsBeans(
+        IBeanstalk beanstalk,
+        address beanToken,
+        address account,
+        LibTransfer.To mode,
+        WithdrawalPlan memory plan,
+        uint256 i
+    ) private returns (uint256 beansReceived) {
+        address well = plan.sourceTokens[i];
+
+        // First withdraw LP tokens to the user's internal balance
+        beanstalk.withdrawDeposits(well, plan.stems[i], plan.amounts[i], LibTransfer.To.INTERNAL);
+
+        // Calculate total amount of LP tokens to transfer
+        uint256 totalLPAmount;
+        for (uint256 j = 0; j < plan.amounts[i].length; j++) {
+            totalLPAmount += plan.amounts[i][j];
+        }
+
+        // Transfer LP tokens to the blueprint's external balance
+        beanstalk.transferInternalTokenFrom(
+            IERC20(well),
+            account,
+            address(this),
+            totalLPAmount, // Use the total sum of all amounts
+            LibTransfer.To.EXTERNAL
+        );
+
+        // Then remove liquidity to get Beans. The Well burns the LP of its caller without an approval.
+        beansReceived = IWell(well).removeLiquidityOneToken(
+            totalLPAmount,
+            IERC20(beanToken),
+            plan.availableBeans[i],
+            address(this),
+            type(uint256).max
+        );
+
+        // Transfer from the blueprint's external balance to the user's internal/external balance depending on mode
+        if (mode == LibTransfer.To.INTERNAL) {
+            // approve spending of Beans from the blueprint's external balance
+            IERC20(beanToken).approve(address(beanstalk), beansReceived);
+            beanstalk.sendTokenToInternalBalance(beanToken, account, beansReceived);
+        } else {
+            IERC20(beanToken).transfer(account, beansReceived);
+        }
+    }
+
+    function _syncCandidateWells(
+        IBeanstalk beanstalk,
+        address account,
+        uint8[] memory tokenIndices
+    ) private {
+        if (tokenIndices.length == 0) return;
+        address beanToken = beanstalk.getBeanToken();
+        IBeanstalk.WhitelistStatus[] memory ws = beanstalk.getWhitelistStatuses();
+        if (tokenIndices[0] >= LOWEST_SEED_STRATEGY) {
+            for (uint256 i = 0; i < ws.length; i++) {
+                if (ws[i].isWhitelisted)
+                    _syncWellIfHeldAndUnsynced(beanstalk, beanToken, account, ws[i].token);
+            }
+        } else {
+            for (uint256 i = 0; i < tokenIndices.length; i++) {
+                if (tokenIndices[i] < ws.length) {
+                    _syncWellIfHeldAndUnsynced(
+                        beanstalk,
+                        beanToken,
+                        account,
+                        ws[tokenIndices[i]].token
+                    );
+                }
+            }
+        }
+    }
+
+    function _syncWellIfHeldAndUnsynced(
+        IBeanstalk beanstalk,
+        address beanToken,
+        address account,
+        address well
+    ) private {
+        if (well == address(0) || well == beanToken) return;
+        if (beanstalk.getTokenDepositIdsForAccountPrefix(account, well, 1).length == 0) return;
+        _syncWellIfUnsynced(beanstalk, well);
+    }
+
+    function _syncUnsyncedWells(
+        IBeanstalk beanstalk,
+        address[] memory sourceTokens
+    ) private returns (bool synced) {
+        address beanToken = beanstalk.getBeanToken();
+        for (uint256 i = 0; i < sourceTokens.length; i++) {
+            address sourceToken = sourceTokens[i];
+            if (sourceToken == address(0) || sourceToken == beanToken) continue;
+            if (_syncWellIfUnsynced(beanstalk, sourceToken)) {
+                synced = true;
+            }
+        }
+    }
+
+    function _syncWellIfUnsynced(IBeanstalk beanstalk, address sourceToken) private returns (bool) {
+        IWell well = IWell(sourceToken);
+        try well.tokens() returns (IERC20[] memory tokens) {
+            try well.getReserves() returns (uint256[] memory reserves) {
+                for (uint256 k = 0; k < tokens.length && k < reserves.length; k++) {
+                    try tokens[k].balanceOf(sourceToken) returns (uint256 bal) {
+                        if (bal != reserves[k]) {
+                            try well.sync(address(beanstalk), 0) {
+                                return true;
+                            } catch {
+                                return false;
+                            }
+                        }
+                    } catch {
+                        return false;
+                    }
+                }
+            } catch {}
+        } catch {}
+        return false;
     }
 
     /**

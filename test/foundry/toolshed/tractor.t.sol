@@ -6,8 +6,6 @@ import {TestHelper, LibTransfer, IMockFBeanstalk} from "test/foundry/utils/TestH
 import {TractorTestHelper} from "test/foundry/utils/TractorTestHelper.sol";
 import {MockERC1271} from "contracts/mocks/ERC/MockERC1271.sol";
 import {MockTractorBlueprint} from "contracts/mocks/MockTractorBlueprint.sol";
-import {C} from "contracts/C.sol";
-import {console} from "forge-std/console.sol";
 
 /**
  * @notice A significant amount of tests for tractor are located at `tractor.test.js`.

@@ -3,6 +3,9 @@ pragma solidity ^0.8.20;
 
 import {IBeanstalk} from "contracts/interfaces/IBeanstalk.sol";
 import {IOperatorWhitelist} from "contracts/ecosystem/tractor/utils/OperatorWhitelist.sol";
+import {IWell, IERC20} from "contracts/interfaces/basin/IWell.sol";
+import {IPintoFeeWell} from "contracts/interfaces/basin/IPintoFeeWell.sol";
+import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
 
 /**
  * @title LibTractorHelpers
@@ -10,6 +13,8 @@ import {IOperatorWhitelist} from "contracts/ecosystem/tractor/utils/OperatorWhit
  * @notice Library with helper functions for Silo operations
  */
 library LibTractorHelpers {
+    error CombinedLpExceedsSettleableReserves(address well, uint256 totalLp);
+
     struct WithdrawalPlan {
         address[] sourceTokens;
         int96[][] stems;
@@ -26,6 +31,7 @@ library LibTractorHelpers {
         uint256[] tempAvailableBeans;
         uint256 totalSourceTokens;
         address token;
+        address beanToken;
         int96[] stems;
         uint256[] amounts;
     }
@@ -48,6 +54,7 @@ library LibTractorHelpers {
 
         // Initialize the struct with shared variables
         CombineWithdrawalPlansStruct memory vars;
+        vars.beanToken = beanstalk.getBeanToken();
 
         // Initialize arrays for the combined plan with maximum possible size
         vars.tempSourceTokens = new address[](whitelistStatuses.length);
@@ -157,6 +164,29 @@ library LibTractorHelpers {
             vars.tempStems[vars.totalSourceTokens] = vars.stems;
             vars.tempAmounts[vars.totalSourceTokens] = vars.amounts;
 
+            // Re-quote aggregate LP withdrawal so non-linear price impact cannot exceed executable output,
+            // and reject merged LP amounts that would drain the Well's Pinto reserve at settlement.
+            if (vars.token != vars.beanToken) {
+                uint256 totalLp = 0;
+                for (uint256 m = 0; m < seenStemsCount; m++) {
+                    totalLp += vars.amounts[m];
+                }
+                if (totalLp == 0) {
+                    vars.tempAvailableBeans[vars.totalSourceTokens] = 0;
+                } else {
+                    uint256 quoted = _quoteSettleableCombinedLp(
+                        beanstalk,
+                        vars.token,
+                        vars.beanToken,
+                        totalLp
+                    );
+                    vars.tempAvailableBeans[vars.totalSourceTokens] = Math.min(
+                        vars.tempAvailableBeans[vars.totalSourceTokens],
+                        quoted
+                    );
+                }
+            }
+
             // Add to total available beans
             combinedPlan.totalAvailableBeans += vars.tempAvailableBeans[vars.totalSourceTokens];
 
@@ -178,6 +208,45 @@ library LibTractorHelpers {
         }
 
         return combinedPlan;
+    }
+
+    function _quoteSettleableCombinedLp(
+        IBeanstalk beanstalk,
+        address well,
+        address beanToken,
+        uint256 totalLp
+    ) private view returns (uint256 quoted) {
+        uint256 totalSupply = IERC20(well).totalSupply();
+        if (totalSupply == 0 || totalLp >= totalSupply) {
+            revert CombinedLpExceedsSettleableReserves(well, totalLp);
+        }
+
+        uint256[] memory reserves = IWell(well).getReserves();
+        uint256 beanIndex = beanstalk.getBeanIndex(IWell(well).tokens());
+        if (beanIndex >= reserves.length || reserves[beanIndex] <= 1) {
+            revert CombinedLpExceedsSettleableReserves(well, totalLp);
+        }
+
+        try IWell(well).getRemoveLiquidityOneTokenOut(totalLp, IERC20(beanToken)) returns (
+            uint256 out
+        ) {
+            if (out == 0 || out >= reserves[beanIndex]) {
+                revert CombinedLpExceedsSettleableReserves(well, totalLp);
+            }
+            quoted = out;
+        } catch {
+            revert CombinedLpExceedsSettleableReserves(well, totalLp);
+        }
+
+        (bool feeOk, bytes memory feeData) = well.staticcall(
+            abi.encodeCall(IPintoFeeWell.getRemovePintoLiquidityFromProtocolOut, (totalLp))
+        );
+        if (feeOk && feeData.length >= 32) {
+            uint256 grossOut = abi.decode(feeData, (uint256));
+            if (grossOut >= reserves[beanIndex]) {
+                revert CombinedLpExceedsSettleableReserves(well, totalLp);
+            }
+        }
     }
 
     /**

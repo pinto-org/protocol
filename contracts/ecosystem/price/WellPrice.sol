@@ -76,20 +76,33 @@ contract WellPrice {
         pool.tokens = [address(wellTokens[0]), address(wellTokens[1])];
         uint256[] memory wellBalances;
         if (reservesType == ReservesType.INSTANTANEOUS_RESERVES) {
-            Call memory pump = well.pumps()[0];
-            // Get the readInstantaneousReserves from the pump
-            wellBalances = IMultiFlowPump(pump.target).readInstantaneousReserves(
-                wellAddress,
-                pump.data
-            );
+            Call[] memory pumps = well.pumps();
+            if (pumps.length == 0) return pool;
+            Call memory pump = pumps[0];
+            // Get the readInstantaneousReserves from the pump; treat uninitialized/failing pump as unpriced.
+            try
+                IMultiFlowPump(pump.target).readInstantaneousReserves(wellAddress, pump.data)
+            returns (uint256[] memory reserves) {
+                wellBalances = reserves;
+            } catch {
+                return pool;
+            }
         } else if (reservesType == ReservesType.CAPPED_RESERVES) {
-            Call memory pump = well.pumps()[0];
-            wellBalances = IMultiFlowPump(pump.target).readCappedReserves(wellAddress, pump.data);
+            Call[] memory pumps = well.pumps();
+            if (pumps.length == 0) return pool;
+            Call memory pump = pumps[0];
+            try IMultiFlowPump(pump.target).readCappedReserves(wellAddress, pump.data) returns (
+                uint256[] memory reserves
+            ) {
+                wellBalances = reserves;
+            } catch {
+                return pool;
+            }
         } else {
             // Current reserves
             wellBalances = well.getReserves();
         }
-        if (wellBalances[0] == 0 || wellBalances[1] == 0) return pool;
+        if (wellBalances.length < 2 || wellBalances[0] == 0 || wellBalances[1] == 0) return pool;
         pool.balances = [wellBalances[0], wellBalances[1]];
         uint256 beanIndex = beanstalk.getBeanIndex(wellTokens);
         uint256 tknIndex = beanIndex == 0 ? 1 : 0;
@@ -98,10 +111,19 @@ contract WellPrice {
         // price = amtOut/tknOutPrice
         uint256 assetPrice = beanstalk.getMillionUsdPrice(pool.tokens[tknIndex], 0); // $1000000 gets assetPrice worth of tokens
         if (assetPrice > 0) {
-            pool.price = well
-                .getSwapOut(wellTokens[beanIndex], wellTokens[tknIndex], 1e6)
-                .mul(PRICE_PRECISION * PRICE_PRECISION)
-                .div(assetPrice);
+            // Quote all reserve types from `wellBalances` using the Well Function directly
+            // (fee-free mid-curve rate, matching `LibWell`), so CURRENT, INSTANTANEOUS, and
+            // CAPPED reserve modes are consistent and unaffected by swap fees or live reserves
+            // diverging from pump reserves. Treat a reverting curve quote as unpriced.
+            (uint256 tokenOutPerBean, bool ok) = _tryGetSwapOutFromReserves(
+                well,
+                wellBalances,
+                beanIndex,
+                tknIndex,
+                1e6
+            );
+            if (!ok) return pool;
+            pool.price = tokenOutPerBean.mul(PRICE_PRECISION * PRICE_PRECISION).div(assetPrice);
             pool.nonBeanLiquidity = WELL_DECIMALS.mul(pool.balances[tknIndex]).div(assetPrice).div(
                 PRICE_PRECISION
             );
@@ -125,6 +147,51 @@ contract WellPrice {
         try beanstalk.bdv(wellAddress, WELL_DECIMALS) returns (uint256 bdv) {
             pool.lpBdv = bdv;
         } catch {}
+    }
+
+    /**
+     * @notice Quotes a swap against the supplied reserves using the Well's own Well Function.
+     * @dev Mirrors the Well's `getSwapOut` curve math without any Well swap fee, so the result
+     * is the mid-curve rate implied by `reserves`, independent of the Well's stored reserves.
+     */
+    function getSwapOutFromReserves(
+        IWell well,
+        uint256[] memory reserves,
+        uint256 i,
+        uint256 j,
+        uint256 amountIn
+    ) internal view returns (uint256 amountOut) {
+        bool ok;
+        (amountOut, ok) = _tryGetSwapOutFromReserves(well, reserves, i, j, amountIn);
+        require(ok, "WellPrice: swap quote failed");
+    }
+
+    function _tryGetSwapOutFromReserves(
+        IWell well,
+        uint256[] memory reserves,
+        uint256 i,
+        uint256 j,
+        uint256 amountIn
+    ) private view returns (uint256 amountOut, bool ok) {
+        Call memory wellFunction = well.wellFunction();
+        IBeanstalkWellFunction wf = IBeanstalkWellFunction(wellFunction.target);
+        uint256 lpTokenSupply;
+        try wf.calcLpTokenSupply(reserves, wellFunction.data) returns (uint256 s) {
+            lpTokenSupply = s;
+        } catch {
+            return (0, false);
+        }
+        uint256[] memory reservesAfter = new uint256[](reserves.length);
+        for (uint256 k; k < reserves.length; ++k) reservesAfter[k] = reserves[k];
+        reservesAfter[i] += amountIn;
+        try wf.calcReserve(reservesAfter, j, lpTokenSupply, wellFunction.data) returns (
+            uint256 newReserve
+        ) {
+            amountOut = reserves[j] > newReserve ? reserves[j] - newReserve : 0;
+            return (amountOut, true);
+        } catch {
+            return (0, false);
+        }
     }
 
     ////////////////////////// BEAN IN //////////////////////////

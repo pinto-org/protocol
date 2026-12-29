@@ -8,6 +8,7 @@ import {ISiloedPinto} from "contracts/interfaces/ISiloedPinto.sol";
 import {IERC20Metadata} from "@openzeppelin/contracts/token/ERC20/extensions/IERC20Metadata.sol";
 import {IPriceManipulation} from "contracts/interfaces/IPriceManipulation.sol";
 import {LibWell} from "contracts/libraries/Well/LibWell.sol";
+import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
 
 /**
  * @title PriceManipulation
@@ -18,6 +19,11 @@ contract PriceManipulation is IPriceManipulation {
     uint256 internal constant PINTO_DECIMALS = 1e6;
     uint256 internal constant SLIPPAGE_PRECISION = 1e18;
     uint256 internal constant MILLION = 1e6;
+
+    // Explicit per-Well gas budget (covers MultiFlowPump, Stable2/CP2 curves, and Chainlink/Uniswap feeds)
+    // plus outer reserve for remaining aggregation and sPinto redemption pricing.
+    uint256 internal constant WELL_ORACLE_GAS_CAP = 750_000;
+    uint256 internal constant OUTER_GAS_RESERVE = 100_000;
 
     // Morpho defined decimals as 36 + loan decimals (usdc, 6) - collateral decimals (sPinto, 18).
     uint256 public constant PRICE_DECIMALS = 24;
@@ -107,49 +113,14 @@ contract PriceManipulation is IPriceManipulation {
 
         // Go through each well and collect data.
         for (uint256 i; i < wells.length; i++) {
-            IWell well = IWell(wells[i]);
-            (address token, uint256 nonBeanIndex) = protocol.getNonBeanTokenAndIndexFromWell(
-                address(well)
+            (uint256 pintoPerUsdcForWell, uint256 liquidityForWell) = _readWellBounded(
+                IWell(wells[i]),
+                usdcPerUsd
             );
-            uint256 beanIndex = nonBeanIndex == 0 ? 1 : 0;
-            uint256 tokenDecimals = IERC20Metadata(token).decimals();
-
-            uint256 pintoPerMillionUsd;
-
-            Call memory pump = well.pumps()[0];
-            // Instant reserves are the EMA reserves.
-            uint256[] memory instantReserves = IMultiFlowPump(pump.target)
-                .readInstantaneousReserves(address(well), pump.data);
-
-            // Calculate the price of the token in terms of Pinto.
-            uint256 pintoPerToken = LibWell.calculateTokenBeanPriceFromReserves(
-                address(well),
-                beanIndex,
-                nonBeanIndex,
-                instantReserves,
-                well.wellFunction()
-            ); // 6 decimal
-            if (pintoPerToken == 0) {
-                continue;
-            }
-
-            uint256 tokenPerMillionUsd = protocol.getMillionUsdPrice(token, 0); // decimals match token
-            if (tokenPerMillionUsd == 0) {
-                continue;
-            }
-            pintoPerMillionUsd = (pintoPerToken * tokenPerMillionUsd) / PINTO_DECIMALS; // decimals match token
-            wellLiquidity[i] =
-                instantReserves[beanIndex] /
-                pintoPerMillionUsd /
-                MILLION /
-                (10 ** tokenDecimals) +
-                (instantReserves[nonBeanIndex] * MILLION) /
-                tokenPerMillionUsd;
-
-            totalLiquidity += wellLiquidity[i];
-            wellPintoPerUsdc[i] =
-                (10 ** (PRICE_DECIMALS - tokenDecimals) * pintoPerMillionUsd) /
-                usdcPerUsd; // 24 decimals
+            if (liquidityForWell == 0) continue;
+            wellPintoPerUsdc[i] = pintoPerUsdcForWell;
+            wellLiquidity[i] = liquidityForWell;
+            totalLiquidity += liquidityForWell;
         }
 
         require(totalLiquidity > 0, "failed to retrieve reserves");
@@ -158,6 +129,107 @@ contract PriceManipulation is IPriceManipulation {
             if (wellLiquidity[i] == 0) continue;
             pintoPerUsdc += (wellPintoPerUsdc[i] * wellLiquidity[i]) / totalLiquidity; // 24 decimals
         }
+    }
+
+    /**
+     * @dev Queries a single Well within an explicit gas budget while requiring enough outer gas
+     * to forward the full budget (accounting for EIP-150's 63/64 rule) and preserve `OUTER_GAS_RESERVE`.
+     * Uses a bounded low-level staticcall (copying at most 64 bytes into scratch space), so that a Well
+     * without a usable answer is skipped, while a caller that sends too little gas reverts.
+     */
+    function _readWellBounded(
+        IWell well,
+        uint256 usdcPerUsd
+    ) private view returns (uint256 pintoPerUsdcForWell, uint256 liquidityForWell) {
+        bytes memory input = abi.encodeCall(
+            this.getWellPintoPerUsdcAndLiquidity,
+            (well, usdcPerUsd)
+        );
+        // Ensure 63/64 * gasleft() >= WELL_ORACLE_GAS_CAP and at least OUTER_GAS_RESERVE remains
+        // even if the subcall consumes its entire budget.
+        require(
+            gasleft() >= WELL_ORACLE_GAS_CAP + WELL_ORACLE_GAS_CAP / 63 + OUTER_GAS_RESERVE,
+            "insufficient gas"
+        );
+        bool success;
+        uint256 retSize;
+        uint256 cap = WELL_ORACLE_GAS_CAP;
+        assembly ("memory-safe") {
+            success := staticcall(cap, address(), add(input, 32), mload(input), 0x00, 0x40)
+            retSize := returndatasize()
+            if and(success, eq(retSize, 0x40)) {
+                pintoPerUsdcForWell := mload(0x00)
+                liquidityForWell := mload(0x20)
+            }
+        }
+        if (!success || retSize != 0x40) {
+            return (0, 0);
+        }
+    }
+
+    /**
+     * @notice Computes a single Well's EMA Pinto/USDC price and USD liquidity weight.
+     * @dev Isolated in an external self-call so any per-Well revert or arithmetic panic
+     * (unavailable pumps, zero/degenerate reserves, reverting wellFunction/token/oracle calls)
+     * is skipped rather than breaking aggregation across the remaining Wells.
+     */
+    function getWellPintoPerUsdcAndLiquidity(
+        IWell well,
+        uint256 usdcPerUsd
+    ) external view returns (uint256 pintoPerUsdc, uint256 liquidity) {
+        (address token, uint256 nonBeanIndex) = protocol.getNonBeanTokenAndIndexFromWell(
+            address(well)
+        );
+
+        (uint256 pintoPerToken, uint256 pintoReserve, uint256 nonBeanReserve) = _quotePintoPerToken(
+            well,
+            nonBeanIndex
+        );
+        if (pintoPerToken == 0) return (0, 0);
+
+        uint256 tokenPerMillionUsd = protocol.getMillionUsdPrice(token, 0); // decimals match token
+        if (tokenPerMillionUsd == 0) return (0, 0);
+
+        uint256 pintoPerMillionUsd = (pintoPerToken * tokenPerMillionUsd) / PINTO_DECIMALS; // decimals match token
+        if (pintoPerMillionUsd == 0) return (0, 0);
+
+        uint256 tokenDecimals = IERC20Metadata(token).decimals();
+        // Convert both reserves to whole USD. Pinto's six decimals cancel the
+        // million-USD quote scale, leaving the paired token's decimal scale.
+        liquidity =
+            Math.mulDiv(pintoReserve, 10 ** tokenDecimals, pintoPerMillionUsd) +
+            Math.mulDiv(nonBeanReserve, MILLION, tokenPerMillionUsd);
+        if (liquidity == 0) return (0, 0);
+
+        pintoPerUsdc = (10 ** (PRICE_DECIMALS - tokenDecimals) * pintoPerMillionUsd) / usdcPerUsd; // 24 decimals
+    }
+
+    function _quotePintoPerToken(
+        IWell well,
+        uint256 nonBeanIndex
+    ) private view returns (uint256 pintoPerToken, uint256 pintoReserve, uint256 nonBeanReserve) {
+        Call[] memory pumps = well.pumps();
+        if (pumps.length == 0) return (0, 0, 0);
+
+        uint256[] memory instantReserves = IMultiFlowPump(pumps[0].target)
+            .readInstantaneousReserves(address(well), pumps[0].data);
+        if (instantReserves.length != 2 || instantReserves[0] == 0 || instantReserves[1] == 0) {
+            return (0, 0, 0);
+        }
+
+        uint256 beanIndex = nonBeanIndex == 0 ? 1 : 0;
+        // The spot quote perturbs the reserve array in memory.
+        pintoReserve = instantReserves[beanIndex];
+        nonBeanReserve = instantReserves[nonBeanIndex];
+
+        // Calculate the price of the token in terms of Pinto.
+        pintoPerToken = LibWell.calculateTokenBeanPriceFromReserves(
+            address(well),
+            beanIndex,
+            nonBeanIndex,
+            instantReserves,
+            well.wellFunction()
+        ); // 6 decimal
     }
 
     /**

@@ -3,14 +3,11 @@ pragma solidity >=0.6.0 <0.9.0;
 pragma abicoder v2;
 
 import {TestHelper, LibTransfer, C, IMockFBeanstalk} from "test/foundry/utils/TestHelper.sol";
-import {MockToken} from "contracts/mocks/MockToken.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {TractorHelpers} from "contracts/ecosystem/tractor/utils/TractorHelpers.sol";
 import {SiloHelpers} from "contracts/ecosystem/tractor/utils/SiloHelpers.sol";
-import {Ownable} from "@openzeppelin/contracts/access/Ownable.sol";
 import {TractorTestHelper} from "test/foundry/utils/TractorTestHelper.sol";
 import {BeanstalkPrice} from "contracts/ecosystem/price/BeanstalkPrice.sol";
-import {IBeanstalk} from "contracts/interfaces/IBeanstalk.sol";
 import {MowPlantHarvestBlueprint} from "contracts/ecosystem/MowPlantHarvestBlueprint.sol";
 import "forge-std/console.sol";
 
@@ -225,6 +222,10 @@ contract MowPlantHarvestBlueprintTest is TractorTestHelper {
     }
 
     function test_mowPlantHarvestBlueprint_plant_success() public {
+        assertSuccessfulPlant(11e6);
+    }
+
+    function assertSuccessfulPlant(uint256 minPlantAmount) internal {
         // Setup test state for planting
         // setupPlant: true, setupHarvest: false, twoFields: true, abovePeg: true
         TestState memory state = setupMowPlantHarvestBlueprintTest(true, false, true, true);
@@ -244,7 +245,7 @@ contract MowPlantHarvestBlueprintTest is TractorTestHelper {
             SourceMode.PURE_PINTO, // sourceMode for tip
             1 * STALK_DECIMALS, // minMowAmount (1 stalk)
             10e6, // mintwaDeltaB
-            11e6, // minPlantAmount > 10e6 (plant tip amount)
+            minPlantAmount,
             UNEXECUTABLE_MIN_HARVEST_AMOUNT, // minHarvestAmount (for all fields)
             state.operator, // tipAddress
             state.mowTipAmount, // mowTipAmount
@@ -264,6 +265,12 @@ contract MowPlantHarvestBlueprintTest is TractorTestHelper {
 
         assertGt(userTotalStalkAfterPlant, userTotalStalkBeforePlant, "userTotalStalk increase");
         assertGt(userTotalBdvAfterPlant, userTotalBdvBeforePlant, "userTotalBdv increase");
+        assertEq(
+            bs.getInternalBalance(state.operator, state.beanToken) -
+                state.initialOperatorBeanBalance,
+            uint256(state.mowTipAmount + state.plantTipAmount),
+            "operator should receive mow and plant tips"
+        );
     }
 
     function test_mowPlantHarvestBlueprint_harvest_partialHarvest() public {
