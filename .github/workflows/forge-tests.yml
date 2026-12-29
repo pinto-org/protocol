@@ -91,25 +91,37 @@ jobs:
           SECRET_ARBITRUM_RPC: ${{ secrets.ARBITRUM_FORKING_RPC }}
           SECRET_BASE_RPC: ${{ secrets.BASE_RPC }}
         run: |
+          set -o pipefail
+          probe() {
+            local url=$1 method=$2 params=$3 expected=$4
+            curl -fsS -m 20 -H 'content-type: application/json' \
+              -d "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"$method\",\"params\":$params}" \
+              -- "$url" 2>/dev/null |
+              jq -es --arg wanted "$expected" '
+                length == 1 and (.[0] |
+                  .jsonrpc == "2.0" and .id == 1 and (has("error") | not) and
+                  (.result | type == "string" and test("^0x(0|[1-9a-fA-F][0-9a-fA-F]*)$")) and
+                  ($wanted == "" or (.result | ascii_downcase) == $wanted))
+              ' >/dev/null 2>&1
+          }
           choose() {
-            local name=$1 block=$2 url
-            shift 2
+            local name=$1 chain=$2 block=$3 url
+            shift 3
             for url in "$@"; do
-              if [ -n "$url" ] && curl -s -m 20 -H 'content-type: application/json' "$url" \
-                -d '{"jsonrpc":"2.0","id":1,"method":"eth_getBalance","params":["0x0000000000000000000000000000000000000000","'"$block"'"]}' \
-                | grep -q '"result"'; then
-                echo "$name=$url" >> "$GITHUB_ENV"
+              if [ -n "$url" ] && probe "$url" eth_chainId '[]' "$chain" &&
+                probe "$url" eth_getBalance "[\"0x0000000000000000000000000000000000000000\",\"$block\"]" ''; then
+                printf '%s=%s\n' "$name" "$url" >> "$GITHUB_ENV"
                 return
               fi
             done
-            echo "No endpoint answers for $name" >&2
+            echo "No endpoint with expected chain and historical state for $name" >&2
             exit 1
           }
-          choose ETHEREUM_RPC 0x1314d08 "$SECRET_ETHEREUM_RPC" \
+          choose ETHEREUM_RPC 0x1 0x1314d08 "$SECRET_ETHEREUM_RPC" \
             https://gateway.tenderly.co/public/mainnet https://eth.drpc.org
-          choose ARBITRUM_FORKING_RPC 0xff1b9e0 "$SECRET_ARBITRUM_RPC" \
+          choose ARBITRUM_FORKING_RPC 0xa4b1 0xff1b9e0 "$SECRET_ARBITRUM_RPC" \
             https://arbitrum-one.public.blastapi.io https://rpc.sentio.xyz/arbitrum-one
-          choose BASE_RPC 0x19f98ae "$SECRET_BASE_RPC" \
+          choose BASE_RPC 0x2105 0x19f98ae "$SECRET_BASE_RPC" \
             https://gateway.tenderly.co/public/base https://mainnet.base.org
 
       - name: Run Forge tests
