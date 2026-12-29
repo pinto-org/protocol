@@ -7,9 +7,6 @@ on:
 
 env:
   FORKING_RPC: ${{ secrets.ANVIL_FORK_URL }}
-  ARBITRUM_FORKING_RPC: ${{ secrets.ARBITRUM_FORKING_RPC }}
-  BASE_RPC: ${{ secrets.BASE_RPC }}
-  ETHEREUM_RPC: ${{ secrets.ETHEREUM_RPC }}
 
 jobs:
   check-sol-changes:
@@ -36,8 +33,9 @@ jobs:
 
           echo "Checking for .sol file changes between $BASE_SHA and $HEAD_SHA"
 
-          if git diff --name-only "$BASE_SHA" "$HEAD_SHA" | grep -E '\.sol$'; then
-            echo "Solidity files changed"
+          # A change to this workflow runs the tests too
+          if git diff --name-only "$BASE_SHA" "$HEAD_SHA" | grep -E '\.sol$|^\.github/workflows/forge-tests\.yml$'; then
+            echo "Solidity files or this workflow changed"
             echo "sol-changed=true" >> $GITHUB_OUTPUT
           else
             echo "No Solidity files changed"
@@ -83,6 +81,36 @@ jobs:
           forge --version
           forge clean
           forge build --force
+
+      # Some tests fork Ethereum, Arbitrum or Base at old blocks. For each network, take the first endpoint that serves
+      # them: the repository secret, if there is a working one, or a public endpoint. Pull requests from forks never see
+      # the secrets.
+      - name: Choose the fork endpoints
+        env:
+          SECRET_ETHEREUM_RPC: ${{ secrets.ETHEREUM_RPC }}
+          SECRET_ARBITRUM_RPC: ${{ secrets.ARBITRUM_FORKING_RPC }}
+          SECRET_BASE_RPC: ${{ secrets.BASE_RPC }}
+        run: |
+          choose() {
+            local name=$1 block=$2 url
+            shift 2
+            for url in "$@"; do
+              if [ -n "$url" ] && curl -s -m 20 -H 'content-type: application/json' "$url" \
+                -d '{"jsonrpc":"2.0","id":1,"method":"eth_getBalance","params":["0x0000000000000000000000000000000000000000","'"$block"'"]}' \
+                | grep -q '"result"'; then
+                echo "$name=$url" >> "$GITHUB_ENV"
+                return
+              fi
+            done
+            echo "No endpoint answers for $name" >&2
+            exit 1
+          }
+          choose ETHEREUM_RPC 0x1314d08 "$SECRET_ETHEREUM_RPC" \
+            https://gateway.tenderly.co/public/mainnet https://eth.drpc.org
+          choose ARBITRUM_FORKING_RPC 0xff1b9e0 "$SECRET_ARBITRUM_RPC" \
+            https://arbitrum-one.public.blastapi.io https://rpc.sentio.xyz/arbitrum-one
+          choose BASE_RPC 0x19f98ae "$SECRET_BASE_RPC" \
+            https://gateway.tenderly.co/public/base https://mainnet.base.org
 
       - name: Run Forge tests
         run: forge test
