@@ -2,25 +2,24 @@
 pragma solidity >=0.6.0 <0.9.0;
 pragma abicoder v2;
 
-import {TestHelper, LibTransfer, C, IMockFBeanstalk} from "test/foundry/utils/TestHelper.sol";
-import {MockToken} from "contracts/mocks/MockToken.sol";
+import {IMockFBeanstalk, LibTransfer} from "test/foundry/utils/TestHelper.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {TractorHelpers} from "contracts/ecosystem/tractor/utils/TractorHelpers.sol";
 import {ConvertUpBlueprint} from "contracts/ecosystem/tractor/blueprints/ConvertUpBlueprint.sol";
 import {BlueprintBase} from "contracts/ecosystem/BlueprintBase.sol";
 import {PriceManipulation} from "contracts/ecosystem/tractor/utils/PriceManipulation.sol";
-import {Ownable} from "@openzeppelin/contracts/access/Ownable.sol";
 import {TractorTestHelper} from "test/foundry/utils/TractorTestHelper.sol";
 import {BeanstalkPrice, ReservesType} from "contracts/ecosystem/price/BeanstalkPrice.sol";
 import {IBeanstalk} from "contracts/interfaces/IBeanstalk.sol";
-import {OperatorWhitelist} from "contracts/ecosystem/tractor/utils/OperatorWhitelist.sol";
 import {LibSiloHelpers} from "contracts/libraries/Silo/LibSiloHelpers.sol";
-import {LibConvertData} from "contracts/libraries/Convert/LibConvertData.sol";
-import {IWell} from "contracts/interfaces/basin/IWell.sol";
+import {IWell, Call} from "contracts/interfaces/basin/IWell.sol";
 import "forge-std/console.sol";
 import {SiloHelpers} from "contracts/ecosystem/tractor/utils/SiloHelpers.sol";
 
 contract ConvertUpBlueprintTest is TractorTestHelper {
+    function usePintoFeeWell() internal pure virtual override returns (bool) {
+        return true;
+    }
     address[] farmers;
     PriceManipulation priceManipulation;
     BeanstalkPrice beanstalkPrice;
@@ -35,9 +34,7 @@ contract ConvertUpBlueprintTest is TractorTestHelper {
         address operator;
         address beanToken;
         address wellToken;
-        uint256 initialUserBeanBalance;
         uint256 initialOperatorBeanBalance;
-        uint256 initialWellBalance;
         uint256 convertAmount;
         int256 tipAmount;
         uint256 currentPrice;
@@ -95,6 +92,14 @@ contract ConvertUpBlueprintTest is TractorTestHelper {
             address(beanstalkPrice)
         );
         vm.label(address(convertUpBlueprint), "ConvertUpBlueprint");
+        bytes4[] memory calls = new bytes4[](1);
+        calls[0] = IMockFBeanstalk.convertWithStalkSlippage.selector;
+        approveTestTractorPipe(
+            address(convertUpBlueprint),
+            ConvertUpBlueprint.convertUpBlueprint.selector,
+            calls,
+            convertUpBlueprint
+        );
 
         setTractorHelpers(address(tractorHelpers));
         setSiloHelpers(address(siloHelpers));
@@ -122,13 +127,9 @@ contract ConvertUpBlueprintTest is TractorTestHelper {
         state.operator = address(this);
         state.beanToken = bs.getBeanToken();
         state.wellToken = BEAN_ETH_WELL;
-        state.initialUserBeanBalance = IERC20(state.beanToken).balanceOf(state.user);
         state.initialOperatorBeanBalance = bs.getInternalBalance(state.operator, state.beanToken);
         state.convertAmount = 100e6; // Amount to convert
         state.tipAmount = 10e6; // 10 BEAN
-
-        // Store initial well balance for the user
-        state.initialWellBalance = IERC20(state.wellToken).balanceOf(state.user);
 
         // Log reserves of both wells before test
         console.log(
@@ -188,29 +189,7 @@ contract ConvertUpBlueprintTest is TractorTestHelper {
             "User should not have Bean deposits before conversion"
         );
 
-        (IMockFBeanstalk.Requisition memory req, ) = setupConvertUpBlueprintBlueprint(
-            BlueprintParams({
-                user: state.user,
-                sourceTokenIndices: sourceTokenIndices,
-                totalBeanAmountToConvert: state.convertAmount,
-                minBeansConvertPerExecution: state.convertAmount / 4,
-                maxBeansConvertPerExecution: state.convertAmount,
-                minTimeBetweenConverts: 300,
-                minConvertBonusCapacity: 0,
-                maxGrownStalkPerBdv: MAX_GROWN_STALK_PER_BDV,
-                grownStalkPerBdvBonusBid: 0,
-                minPriceToConvertUp: 0.94e6,
-                maxPriceToConvertUp: 0.99e6,
-                seedDifference: 0,
-                maxGrownStalkPerBdvPenalty: MAX_GROWN_STALK_PER_BDV_PENALTY,
-                slippageRatio: 0.01e18,
-                tipAmount: state.tipAmount,
-                tipAddress: state.operator
-            })
-        );
-
-        // Mock the price to be within the acceptable range
-        mockPrice(0.95e6); // Price of 0.95
+        IMockFBeanstalk.Requisition memory req = _basicOrder(state, sourceTokenIndices);
 
         // Execute the conversion
         executeRequisition(state.operator, req, address(bs));
@@ -237,6 +216,35 @@ contract ConvertUpBlueprintTest is TractorTestHelper {
         );
     }
 
+    function _basicOrder(
+        TestState memory state,
+        uint8[] memory sourceTokenIndices
+    ) private returns (IMockFBeanstalk.Requisition memory req) {
+        (req, ) = setupConvertUpBlueprintBlueprint(
+            BlueprintParams({
+                user: state.user,
+                sourceTokenIndices: sourceTokenIndices,
+                totalBeanAmountToConvert: state.convertAmount,
+                minBeansConvertPerExecution: state.convertAmount / 4,
+                maxBeansConvertPerExecution: state.convertAmount,
+                minTimeBetweenConverts: 300,
+                minConvertBonusCapacity: 0,
+                maxGrownStalkPerBdv: MAX_GROWN_STALK_PER_BDV,
+                grownStalkPerBdvBonusBid: 0,
+                minPriceToConvertUp: 0.94e6,
+                maxPriceToConvertUp: 0.99e6,
+                seedDifference: 0,
+                maxGrownStalkPerBdvPenalty: MAX_GROWN_STALK_PER_BDV_PENALTY,
+                slippageRatio: 0.01e18,
+                tipAmount: state.tipAmount,
+                tipAddress: state.operator
+            })
+        );
+
+        // Mock the price to be within the acceptable range
+        mockPrice(0.95e6); // Price of 0.95
+    }
+
     /**
      * @notice Helper function to get deposit amounts for BEAN-ETH and BEAN-USDC wells
      * @param user The address of the user
@@ -249,7 +257,7 @@ contract ConvertUpBlueprintTest is TractorTestHelper {
         // Get BEAN-ETH deposit
         uint256[] memory beanEthDeposits = bs.getTokenDepositIdsForAccount(user, BEAN_ETH_WELL);
         if (beanEthDeposits.length > 0) {
-            (uint256 stem, uint256 amount) = bs.getDeposit(
+            (, uint256 amount) = bs.getDeposit(
                 user,
                 BEAN_ETH_WELL,
                 int96(uint96(beanEthDeposits[0]))
@@ -260,7 +268,7 @@ contract ConvertUpBlueprintTest is TractorTestHelper {
         // Get BEAN-USDC deposit
         uint256[] memory beanUsdcDeposits = bs.getTokenDepositIdsForAccount(user, BEAN_USDC_WELL);
         if (beanUsdcDeposits.length > 0) {
-            (uint256 stem, uint256 amount) = bs.getDeposit(
+            (, uint256 amount) = bs.getDeposit(
                 user,
                 BEAN_USDC_WELL,
                 int96(uint96(beanUsdcDeposits[0]))
@@ -401,9 +409,6 @@ contract ConvertUpBlueprintTest is TractorTestHelper {
         mintAndDepositBeanUSDC(state.user, 500e6);
 
         // Get initial deposit amounts
-        (uint256 initialBeanEthAmount, uint256 initialBeanUsdcAmount) = getWellDepositAmounts(
-            state.user
-        );
 
         uint8[] memory sourceTokenIndices = new uint8[](1);
         sourceTokenIndices[0] = 1; // BEAN-USDC Well
@@ -537,121 +542,6 @@ contract ConvertUpBlueprintTest is TractorTestHelper {
             // If we don't recognize the address, use the fallback name
             return fallbackName;
         }
-    }
-
-    function logTokenPrices() internal {
-        try tractorHelpers.getTokensAscendingPrice() returns (
-            uint8[] memory priceOrderedTokensAfter,
-            uint256[] memory prices
-        ) {
-            console.log("------------ Token prices: ------------");
-            // Log each token index
-            for (uint8 i = 0; i < priceOrderedTokensAfter.length; i++) {
-                try tractorHelpers.getWhitelistStatusAddresses() returns (
-                    address[] memory tokenAddresses
-                ) {
-                    // Get token address
-                    address tokenAddress = tokenAddresses[priceOrderedTokensAfter[i]];
-
-                    // Get token name using the helper function
-                    string memory tokenName = getTokenName(tokenAddress, "Unknown");
-
-                    // Log token index, token name and price
-                    console.log(
-                        "Token index: %s, Token: %s Price: %s",
-                        priceOrderedTokensAfter[i],
-                        tokenName,
-                        prices[i]
-                    );
-                } catch {
-                    console.log(
-                        "Token index: %s, Price: %s (Failed to get address)",
-                        priceOrderedTokensAfter[i],
-                        prices[i]
-                    );
-                }
-            }
-        } catch {
-            console.log("Failed to get token prices");
-        }
-    }
-
-    function logUsersDeposits(address user) internal {
-        console.log("--------------------------------");
-
-        // Log Bean deposits
-        string memory beanName = getTokenName(BEAN, "Bean");
-        console.log("BEAN (%s) deposits for user: %s", beanName, user);
-
-        // Use try/catch for Bean deposits
-        try tractorHelpers.getSortedDeposits(user, BEAN) returns (
-            int96[] memory beanStems,
-            uint256[] memory beanAmounts
-        ) {
-            for (uint256 i = 0; i < beanStems.length; i++) {
-                console.log("Stem");
-                console.logInt(beanStems[i]);
-                console.log("Amount");
-                console.logUint(beanAmounts[i]);
-            }
-        } catch {
-            console.log("No Bean deposits found");
-        }
-        console.log("--------------------------------");
-
-        // Log ETH well deposits
-        string memory ethWellName = getTokenName(BEAN_ETH_WELL, "BEAN-ETH Well");
-        console.log("ETH well (%s) deposits for user: %s", ethWellName, user);
-        try tractorHelpers.getSortedDeposits(user, BEAN_ETH_WELL) returns (
-            int96[] memory ethStems,
-            uint256[] memory ethAmounts
-        ) {
-            for (uint256 i = 0; i < ethStems.length; i++) {
-                console.log("Stem");
-                console.logInt(ethStems[i]);
-                console.log("Amount");
-                console.logUint(ethAmounts[i]);
-            }
-        } catch {
-            console.log("No ETH well deposits found");
-        }
-        console.log("--------------------------------");
-
-        // Log WSTETH well deposits
-        string memory wstethWellName = getTokenName(BEAN_WSTETH_WELL, "BEAN-WSTETH Well");
-        console.log("WSTETH well (%s) deposits for user: %s", wstethWellName, user);
-        try tractorHelpers.getSortedDeposits(user, BEAN_WSTETH_WELL) returns (
-            int96[] memory wstethStems,
-            uint256[] memory wstethAmounts
-        ) {
-            for (uint256 i = 0; i < wstethStems.length; i++) {
-                console.log("Stem");
-                console.logInt(wstethStems[i]);
-                console.log("Amount");
-                console.logUint(wstethAmounts[i]);
-            }
-        } catch {
-            console.log("No WSTETH well deposits found");
-        }
-        console.log("--------------------------------");
-
-        // Log USDC well deposits
-        string memory usdcWellName = getTokenName(BEAN_USDC_WELL, "BEAN-USDC Well");
-        console.log("USDC well (%s) deposits for user: %s", usdcWellName, user);
-        try tractorHelpers.getSortedDeposits(user, BEAN_USDC_WELL) returns (
-            int96[] memory usdcStems,
-            uint256[] memory usdcAmounts
-        ) {
-            for (uint256 i = 0; i < usdcStems.length; i++) {
-                console.log("Stem");
-                console.logInt(usdcStems[i]);
-                console.log("Amount");
-                console.logUint(usdcAmounts[i]);
-            }
-        } catch {
-            console.log("No USDC well deposits found");
-        }
-        console.log("--------------------------------");
     }
 
     function test_ConvertUpBlueprint_PriceOutOfRange() public {
@@ -999,7 +889,7 @@ contract ConvertUpBlueprintTest is TractorTestHelper {
         IMockFBeanstalk.AdvancedFarmCall[] memory calls = new IMockFBeanstalk.AdvancedFarmCall[](1);
         calls[0] = IMockFBeanstalk.AdvancedFarmCall({
             callData: abi.encodeWithSelector(IMockFBeanstalk.advancedPipe.selector, pipes, 0),
-            clipboard: ""
+            clipboard: new bytes(32) // Archived Convert Up orders use this static encoding.
         });
 
         // Return the encoded farm call
@@ -1341,7 +1231,7 @@ contract ConvertUpBlueprintTest is TractorTestHelper {
             uint256 bonusStalkPerBdv,
             uint256 beansLeftToConvert,
             uint256 beansToConvertThisExecution,
-            LibSiloHelpers.WithdrawalPlan memory withdrawalPlan
+
         ) = convertUpBlueprint.validateParamsAndReturnBeanstalkState(params, orderHash, user);
         console.log("bonusStalkPerBdv: %s", bonusStalkPerBdv);
         console.log("beansLeftToConvert: %s", beansLeftToConvert);

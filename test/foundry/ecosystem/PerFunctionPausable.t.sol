@@ -3,7 +3,6 @@ pragma solidity >=0.6.0 <0.9.0;
 pragma abicoder v2;
 
 import {TestHelper, LibTransfer, C, IMockFBeanstalk} from "test/foundry/utils/TestHelper.sol";
-import {MockToken} from "contracts/mocks/MockToken.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {TractorHelpers} from "contracts/ecosystem/tractor/utils/TractorHelpers.sol";
 import {SowBlueprint} from "contracts/ecosystem/tractor/blueprints/SowBlueprint.sol";
@@ -11,7 +10,6 @@ import {SowBlueprintBase} from "contracts/ecosystem/tractor/blueprints/SowBluepr
 import {PriceManipulation} from "contracts/ecosystem/tractor/utils/PriceManipulation.sol";
 import {Ownable} from "@openzeppelin/contracts/access/Ownable.sol";
 import {TractorTestHelper} from "test/foundry/utils/TractorTestHelper.sol";
-import {PerFunctionPausable} from "contracts/ecosystem/tractor/utils/PerFunctionPausable.sol";
 import {BeanstalkPrice} from "contracts/ecosystem/price/BeanstalkPrice.sol";
 import {SiloHelpers} from "contracts/ecosystem/tractor/utils/SiloHelpers.sol";
 
@@ -58,6 +56,7 @@ contract PerFunctionPausableTest is TractorTestHelper {
         setTractorHelpers(address(tractorHelpers));
         setSowBlueprintv0(address(sowBlueprint));
         setSiloHelpers(address(siloHelpers));
+        approveSowTractorPipe();
     }
 
     function test_pause() public {

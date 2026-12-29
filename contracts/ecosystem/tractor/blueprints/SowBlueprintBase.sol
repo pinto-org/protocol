@@ -3,7 +3,9 @@ pragma solidity ^0.8.20;
 
 import {LibTransfer} from "contracts/libraries/Token/LibTransfer.sol";
 import {BlueprintBase} from "contracts/ecosystem/BlueprintBase.sol";
+import {IBeanstalk} from "contracts/interfaces/IBeanstalk.sol";
 import {LibSiloHelpers} from "contracts/libraries/Silo/LibSiloHelpers.sol";
+import {IWell, IERC20} from "contracts/interfaces/basin/IWell.sol";
 import {SiloHelpers} from "../utils/SiloHelpers.sol";
 
 /**
@@ -35,7 +37,6 @@ abstract contract SowBlueprintBase is BlueprintBase {
      * @param pintoLeftToSow Current value of the order counter
      * @param totalBeansNeeded Total amount of beans needed including tip
      * @param orderHash Hash of the current blueprint order
-     * @param beansWithdrawn Amount of beans withdrawn from sources
      * @param tipAddress Address to send tip to
      * @param account Address of the user's account (current Tractor user), not operator
      * @param totalAmountToSow Total amount intended to sow
@@ -48,7 +49,6 @@ abstract contract SowBlueprintBase is BlueprintBase {
         uint256 pintoLeftToSow;
         uint256 totalBeansNeeded;
         bytes32 orderHash;
-        uint256 beansWithdrawn;
         address tipAddress;
         address account;
         uint256 totalAmountToSow;
@@ -152,7 +152,18 @@ abstract contract SowBlueprintBase is BlueprintBase {
 
         // get order hash
         vars.orderHash = beanstalk.getCurrentBlueprintHash();
+        _requireActiveOrder(vars.orderHash);
         vars.account = beanstalk.tractorUser();
+
+        // Validate basic params and sync eligible candidate Wells BEFORE enforcing the signed
+        // minimum funding check so stale pre-sync quotes cannot reject valid orders.
+        _validateSowParams(params);
+        _syncCandidateWells(
+            vars.account,
+            params.sowParams.sourceTokenIndices,
+            beanToken,
+            address(beanstalk)
+        );
 
         // Get various data from beanstalk and validate parameters
         (
@@ -165,6 +176,29 @@ abstract contract SowBlueprintBase is BlueprintBase {
             vars.withdrawalPlan
         ) = _validateParamsAndReturnBeanstalkState(params, vars.orderHash, vars.account);
 
+        // Sync any unsynced LP Wells and re-plan until every Well in the final plan is synced
+        uint256 maxSyncPasses = beanstalk.getWhitelistStatuses().length;
+        for (uint256 i = 0; i < maxSyncPasses; i++) {
+            if (
+                !_syncUnsyncedWells(
+                    vars.withdrawalPlan.sourceTokens,
+                    vars.beanToken,
+                    address(beanstalk)
+                )
+            ) {
+                break;
+            }
+            (
+                vars.availableSoil,
+                vars.beanToken,
+                vars.currentSeason,
+                vars.pintoLeftToSow,
+                vars.totalAmountToSow,
+                vars.totalBeansNeeded,
+                vars.withdrawalPlan
+            ) = _validateParamsAndReturnBeanstalkState(params, vars.orderHash, vars.account);
+        }
+
         // Get tip address. If tip address is not set, set it to the operator
         vars.tipAddress = _resolveTipAddress(params.opParams.tipAddress);
 
@@ -174,21 +208,7 @@ abstract contract SowBlueprintBase is BlueprintBase {
             slippageRatio = DEFAULT_SLIPPAGE_RATIO;
         }
 
-        // Execute the withdrawal plan
-        LibSiloHelpers.FilterParams memory filterParams = LibSiloHelpers.getDefaultFilterParams(
-            params.sowParams.maxGrownStalkPerBdv
-        );
-
-        vars.beansWithdrawn = siloHelpers.withdrawBeansFromSources(
-            vars.account,
-            params.sowParams.sourceTokenIndices,
-            vars.totalBeansNeeded,
-            filterParams,
-            slippageRatio,
-            LibTransfer.To.INTERNAL,
-            vars.withdrawalPlan
-        );
-
+        // Update the order's state before the withdrawal, which calls other contracts
         uint256 pintoRemainingAfterSow = vars.pintoLeftToSow - vars.totalAmountToSow;
         uint256 sowCounter = pintoRemainingAfterSow;
         // if `pintoRemainingAfterSow` is less than the min amount to sow per season,
@@ -197,12 +217,10 @@ abstract contract SowBlueprintBase is BlueprintBase {
             pintoRemainingAfterSow == 0 ||
             pintoRemainingAfterSow < params.sowParams.sowAmounts.minAmountToSowPerSeason
         ) {
-            if (pintoRemainingAfterSow == 0) {
-                // If the pinto remaining after sow is 0,
-                // set the sow counter to max to indicate completion
-                // (as `0` in `sowCounter` implies an uninitialized counter)
-                sowCounter = type(uint256).max;
-            }
+            // Set the sow counter to max to indicate completion
+            // (as `0` in `sowCounter` implies an uninitialized counter, and any
+            // sub-minimum remainder cannot execute again)
+            sowCounter = type(uint256).max;
             emit SowOrderComplete(
                 vars.orderHash,
                 vars.account,
@@ -211,16 +229,12 @@ abstract contract SowBlueprintBase is BlueprintBase {
             );
         }
         updatePintoLeftToSowCounter(vars.orderHash, sowCounter);
+        _updateSowLastExecutedSeason(vars.orderHash, vars.currentSeason);
+
+        _withdrawForSow(vars, slippageRatio);
 
         // Tip the operator
-        tractorHelpers.tip(
-            vars.beanToken,
-            vars.account,
-            vars.tipAddress,
-            params.opParams.operatorTipAmount,
-            LibTransfer.From.INTERNAL,
-            LibTransfer.To.INTERNAL
-        );
+        _tip(vars.account, vars.tipAddress, params.opParams.operatorTipAmount);
 
         // Sow the withdrawn beans
         if (referral == address(0)) {
@@ -241,9 +255,6 @@ abstract contract SowBlueprintBase is BlueprintBase {
                 referral
             );
         }
-
-        // Update the last executed season for this blueprint
-        _updateSowLastExecutedSeason(vars.orderHash, vars.currentSeason);
     }
 
     /**
@@ -283,16 +294,24 @@ abstract contract SowBlueprintBase is BlueprintBase {
             "Min amount to sow per season is greater than max amount to sow per season"
         );
 
-        // Check if enough blocks have passed since sunrise
-        require(
-            block.number >= beanstalk.sunriseBlock() + params.sowParams.runBlocksAfterSunrise,
-            "Not enough blocks since sunrise"
-        );
+        // Check if enough time/blocks have passed since sunrise
+        _validateSunriseDelay(params.sowParams.runBlocksAfterSunrise);
 
         // Check podline length
         require(
             beanstalk.totalUnharvestableForActiveField() <= params.sowParams.maxPodlineLength,
             "Podline too long"
+        );
+    }
+
+    /**
+     * @notice Validates that enough blocks have passed since sunrise.
+     * @dev Overridden by timestamp-based Sow blueprints to validate elapsed seconds instead of blocks.
+     */
+    function _validateSunriseDelay(uint256 delayAfterSunrise) internal view virtual {
+        require(
+            block.number >= beanstalk.sunriseBlock() + delayAfterSunrise,
+            "Not enough blocks since sunrise"
         );
     }
 
@@ -334,24 +353,18 @@ abstract contract SowBlueprintBase is BlueprintBase {
             availableSoil
         );
 
+        require(
+            totalAmountToSow >= params.sowParams.sowAmounts.minAmountToSowPerSeason,
+            "Sow order already fulfilled"
+        );
+
         // Calculate total beans needed (sow amount + tip if positive)
         totalBeansNeeded = totalAmountToSow;
         if (params.opParams.operatorTipAmount > 0) {
             totalBeansNeeded += uint256(params.opParams.operatorTipAmount);
         }
 
-        // Check if enough beans are available using getWithdrawalPlan
-        LibSiloHelpers.FilterParams memory filterParams = LibSiloHelpers.getDefaultFilterParams(
-            params.sowParams.maxGrownStalkPerBdv
-        );
-
-        plan = siloHelpers.getWithdrawalPlanExcludingPlan(
-            blueprintPublisher,
-            params.sowParams.sourceTokenIndices,
-            totalBeansNeeded,
-            filterParams,
-            plan // Passed in plan is empty
-        );
+        plan = _planForSow(params, blueprintPublisher, totalBeansNeeded);
 
         // Verify enough beans are available
         if (plan.totalAvailableBeans < totalBeansNeeded) {
@@ -377,6 +390,41 @@ abstract contract SowBlueprintBase is BlueprintBase {
 
             totalBeansNeeded = plan.totalAvailableBeans;
         }
+    }
+
+    /// @dev Separate immutable blueprint deployments may explicitly choose qualified
+    /// LP redemption. The ordinary blueprint retains its original withdrawal route.
+    function _planForSow(
+        SowBlueprintStruct memory params,
+        address publisher,
+        uint256 amount
+    ) internal view virtual returns (LibSiloHelpers.WithdrawalPlan memory plan) {
+        LibSiloHelpers.FilterParams memory filter = LibSiloHelpers.getDefaultFilterParams(
+            params.sowParams.maxGrownStalkPerBdv
+        );
+        return
+            siloHelpers.getWithdrawalPlanExcludingPlan(
+                publisher,
+                params.sowParams.sourceTokenIndices,
+                amount,
+                filter,
+                plan
+            );
+    }
+
+    function _withdrawForSow(
+        SowLocalVars memory vars,
+        uint256 slippageRatio
+    ) internal virtual returns (uint256) {
+        return
+            LibSiloHelpers.executeWithdrawalPlan(
+                beanstalk,
+                siloHelpers,
+                vars.account,
+                slippageRatio,
+                LibTransfer.To.INTERNAL,
+                vars.withdrawalPlan
+            );
     }
 
     /**
@@ -416,6 +464,81 @@ abstract contract SowBlueprintBase is BlueprintBase {
 
         // If pintoLeftToSow is max uint256, then the sow order has already been fully used, so revert
         require(pintoLeftToSow != type(uint256).max, "Sow order already fulfilled");
+    }
+
+    /**
+     * @notice Resolves and syncs any unsynced LP Wells eligible to fund `account` before planning
+     */
+    function _syncCandidateWells(
+        address account,
+        uint8[] memory sourceTokenIndices,
+        address _beanToken,
+        address protocol
+    ) internal {
+        if (sourceTokenIndices.length == 0) return;
+
+        IBeanstalk.WhitelistStatus[] memory ws = beanstalk.getWhitelistStatuses();
+        uint8 firstIdx = sourceTokenIndices[0];
+        if (
+            firstIdx == siloHelpers.LOWEST_PRICE_STRATEGY() ||
+            firstIdx == siloHelpers.LOWEST_SEED_STRATEGY()
+        ) {
+            for (uint256 i = 0; i < ws.length; i++) {
+                if (!ws[i].isWhitelisted) continue;
+                address well = ws[i].token;
+                if (well == address(0) || well == _beanToken) continue;
+                if (beanstalk.getTokenDepositIdsForAccountPrefix(account, well, 1).length == 0)
+                    continue;
+                _syncWellIfUnsynced(well, protocol);
+            }
+        } else {
+            for (uint256 i = 0; i < sourceTokenIndices.length; i++) {
+                if (sourceTokenIndices[i] >= ws.length) continue;
+                address well = ws[sourceTokenIndices[i]].token;
+                if (well == address(0) || well == _beanToken) continue;
+                if (beanstalk.getTokenDepositIdsForAccountPrefix(account, well, 1).length == 0)
+                    continue;
+                _syncWellIfUnsynced(well, protocol);
+            }
+        }
+    }
+
+    /**
+     * @notice Syncs any non-Bean Wells whose on-chain token balances differ from stored reserves
+     */
+    function _syncUnsyncedWells(
+        address[] memory sourceTokens,
+        address _beanToken,
+        address protocol
+    ) internal returns (bool anySynced) {
+        for (uint256 i = 0; i < sourceTokens.length; i++) {
+            address well = sourceTokens[i];
+            if (well == address(0) || well == _beanToken) continue;
+            if (_syncWellIfUnsynced(well, protocol)) {
+                anySynced = true;
+            }
+        }
+    }
+
+    function _syncWellIfUnsynced(address well, address protocol) internal returns (bool) {
+        try IWell(well).tokens() returns (IERC20[] memory tokens) {
+            try IWell(well).getReserves() returns (uint256[] memory reserves) {
+                for (uint256 j = 0; j < tokens.length && j < reserves.length; j++) {
+                    try tokens[j].balanceOf(well) returns (uint256 bal) {
+                        if (bal != reserves[j]) {
+                            try IWell(well).sync(protocol, 0) {
+                                return true;
+                            } catch {
+                                return false;
+                            }
+                        }
+                    } catch {
+                        return false;
+                    }
+                }
+            } catch {}
+        } catch {}
+        return false;
     }
 
     /**

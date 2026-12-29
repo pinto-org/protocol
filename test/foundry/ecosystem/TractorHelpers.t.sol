@@ -2,29 +2,20 @@
 pragma solidity >=0.6.0 <0.9.0;
 pragma abicoder v2;
 
-import {TestHelper, LibTransfer, C, IMockFBeanstalk} from "test/foundry/utils/TestHelper.sol";
-import {OracleFacet} from "contracts/beanstalk/facets/sun/OracleFacet.sol";
-import {MockChainlinkAggregator} from "contracts/mocks/MockChainlinkAggregator.sol";
+import {LibTransfer, IMockFBeanstalk} from "test/foundry/utils/TestHelper.sol";
 import {MockToken} from "contracts/mocks/MockToken.sol";
-import {LSDChainlinkOracle} from "contracts/ecosystem/oracles/LSDChainlinkOracle.sol";
-import {LibChainlinkOracle} from "contracts/libraries/Oracle/LibChainlinkOracle.sol";
 import {IMockFBeanstalk} from "contracts/interfaces/IMockFBeanstalk.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
-import {IWell, Call} from "contracts/interfaces/basin/IWell.sol";
+import {Call, IWell} from "contracts/interfaces/basin/IWell.sol";
 import {TractorHelpers} from "contracts/ecosystem/tractor/utils/TractorHelpers.sol";
-import {LibTractor} from "contracts/libraries/LibTractor.sol";
 import {SiloHelpers} from "contracts/ecosystem/tractor/utils/SiloHelpers.sol";
 import {LibSiloHelpers} from "contracts/libraries/Silo/LibSiloHelpers.sol";
-import {AdvancedFarmCall} from "contracts/libraries/LibFarm.sol";
-import {IBeanstalkWellFunction} from "contracts/interfaces/basin/IBeanstalkWellFunction.sol";
 import {BeanstalkPrice} from "contracts/ecosystem/price/BeanstalkPrice.sol";
-import {P} from "contracts/ecosystem/price/P.sol";
-import {Ownable} from "@openzeppelin/contracts/access/Ownable.sol";
-import {Pausable} from "@openzeppelin/contracts/utils/Pausable.sol";
-import {TractorTestHelper} from "test/foundry/utils/TractorTestHelper.sol";
+import {TractorTestHelper, WithdrawalBlueprint} from "test/foundry/utils/TractorTestHelper.sol";
 import {SowBlueprint} from "contracts/ecosystem/tractor/blueprints/SowBlueprint.sol";
 import {PriceManipulation} from "contracts/ecosystem/tractor/utils/PriceManipulation.sol";
 import {LibSiloHelpers} from "contracts/libraries/Silo/LibSiloHelpers.sol";
+import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
 import {console} from "forge-std/console.sol";
 
 /**
@@ -75,6 +66,8 @@ contract TractorHelpersTest is TractorTestHelper {
         setTractorHelpers(address(tractorHelpers));
         setSowBlueprintv0(address(sowBlueprint));
         setSiloHelpers(address(siloHelpers));
+        approveSowTractorPipe();
+        approveWithdrawalTractorPipe();
 
         addLiquidityToWell(
             BEAN_ETH_WELL,
@@ -214,7 +207,6 @@ contract TractorHelpersTest is TractorTestHelper {
         PINTO_DIAMOND = address(0xD1A0D188E861ed9d15773a2F3574a2e94134bA8f);
         PINTO = 0xb170000aeeFa790fa61D6e837d1035906839a3c8;
         address BEANSTALK_PRICE = 0xD0fd333F7B30c7925DEBD81B7b7a4DFE106c3a5E;
-
         // Deploy PriceManipulation first
         priceManipulation = new PriceManipulation(PINTO_DIAMOND);
         vm.label(address(priceManipulation), "PriceManipulation");
@@ -331,12 +323,6 @@ contract TractorHelpersTest is TractorTestHelper {
             totalBeansToWithdraw += depositAmount * i;
         }
 
-        // Get all deposits to find grown stalk values
-        (int96[] memory allStems, uint256[] memory allAmounts) = tractorHelpers.getSortedDeposits(
-            farmers[0],
-            BEAN_ETH_WELL
-        );
-
         uint256 initialBeanBalance = IERC20(BEAN).balanceOf(farmers[0]);
 
         // Setup a setupWithdrawBeansBlueprint to withdraw the total amount of beans
@@ -372,20 +358,11 @@ contract TractorHelpersTest is TractorTestHelper {
             totalBeansToWithdraw += depositAmount * i;
         }
 
-        // Get all deposits to find grown stalk values
-        (int96[] memory allStems, uint256[] memory allAmounts) = tractorHelpers.getSortedDeposits(
-            farmers[0],
-            BEAN_ETH_WELL
-        );
-
-        uint256 initialBeanBalance = IERC20(BEAN).balanceOf(farmers[0]);
-
         // Setup a setupWithdrawBeansBlueprint to withdraw the total amount of beans
         uint8[] memory sourceTokenIndices = new uint8[](1);
         sourceTokenIndices[0] = tractorHelpers.getTokenIndex(BEAN_ETH_WELL);
 
         // Create empty plan
-        LibSiloHelpers.WithdrawalPlan memory emptyPlan;
 
         // Get the plan that we would use to withdraw the total amount of beans
         LibSiloHelpers.WithdrawalPlan memory plan = siloHelpers.getWithdrawalPlan(
@@ -476,18 +453,29 @@ contract TractorHelpersTest is TractorTestHelper {
             }
         }
 
-        // Verify total available beans matches sum of individual plans
-        assertEq(
-            combinedPlan.totalAvailableBeans,
-            plan.totalAvailableBeans + newPlan.totalAvailableBeans,
-            "Total available beans should match sum of individual plans"
+        // Verify available beans for the LP source token is capped by the aggregate Well quote
+        uint256 totalCombinedLp = 0;
+        for (uint256 j = 0; j < combinedPlan.amounts[0].length; j++) {
+            totalCombinedLp += combinedPlan.amounts[0][j];
+        }
+        uint256 expectedCombinedBeans = Math.min(
+            plan.availableBeans[0] + newPlan.availableBeans[0],
+            IWell(BEAN_ETH_WELL).getRemoveLiquidityOneTokenOut(totalCombinedLp, IERC20(BEAN))
         );
-
-        // Verify available beans for the source token matches the sum of available beans from both plans
+        assertLt(
+            expectedCombinedBeans,
+            plan.availableBeans[0] + newPlan.availableBeans[0],
+            "Aggregate LP quote should reflect non-linear price impact"
+        );
         assertEq(
             combinedPlan.availableBeans[0],
-            plan.availableBeans[0] + newPlan.availableBeans[0],
-            "Available beans should match sum of individual plans"
+            expectedCombinedBeans,
+            "Available beans should be capped by aggregate Well quote"
+        );
+        assertEq(
+            combinedPlan.totalAvailableBeans,
+            expectedCombinedBeans,
+            "Total available beans should match capped aggregate Well quote"
         );
     }
 
@@ -569,12 +557,6 @@ contract TractorHelpersTest is TractorTestHelper {
             uint256 initialBeanBalance = IERC20(BEAN).balanceOf(farmers[0]);
             uint256 initialLPBalance = IERC20(BEAN_ETH_WELL).balanceOf(farmers[0]);
 
-            // Calculate expected LP tokens needed
-            uint256 expectedLPAmount = tractorHelpers.getLPTokensToWithdrawForBeans(
-                withdrawAmount,
-                BEAN_ETH_WELL
-            );
-
             // Setup and execute the blueprint
             uint8[] memory sourceTokenIndices = new uint8[](1);
             sourceTokenIndices[0] = tractorHelpers.getTokenIndex(BEAN_ETH_WELL);
@@ -614,7 +596,6 @@ contract TractorHelpersTest is TractorTestHelper {
             sourceTokenIndices[0] = tractorHelpers.getTokenIndex(BEAN);
 
             // Create empty plan
-            LibSiloHelpers.WithdrawalPlan memory emptyPlan;
 
             // Get withdrawal plan
             testFilterParams.maxGrownStalkPerBdv = MAX_GROWN_STALK_PER_BDV;
@@ -626,7 +607,7 @@ contract TractorHelpersTest is TractorTestHelper {
             );
 
             vm.expectRevert("Silo: Crate balance too low."); // NOTE: this test will be updated with the plan change
-            siloHelpers.withdrawBeansFromSources(
+            withdrawalBlueprint.withdrawBeansFromSources(
                 farmers[0],
                 sourceTokenIndices,
                 withdrawAmount,
@@ -968,7 +949,6 @@ contract TractorHelpersTest is TractorTestHelper {
             (uint8[] memory seedOrderedTokensBefore, ) = tractorHelpers.getTokensAscendingSeeds();
 
             // Get the token addresses for easier debugging
-            address[] memory tokenAddresses = tractorHelpers.getWhitelistStatusAddresses();
 
             // Verify the arrays have the expected length
             assertEq(
@@ -1321,7 +1301,6 @@ contract TractorHelpersTest is TractorTestHelper {
         strategyIndices[1] = 1;
 
         // Create empty plan
-        LibSiloHelpers.WithdrawalPlan memory emptyPlan;
 
         LibSiloHelpers.WithdrawalPlan memory plan = siloHelpers.getWithdrawalPlan(
             farmers[0],
@@ -1616,8 +1595,6 @@ contract TractorHelpersTest is TractorTestHelper {
             bs.siloSunrise(0);
         }
 
-        uint256 initialBeanBalance = IERC20(BEAN).balanceOf(farmers[0]);
-
         // Setup withdrawal with multiple source tokens
         uint8[] memory sourceTokenIndices = new uint8[](3);
         sourceTokenIndices[0] = tractorHelpers.getTokenIndex(BEAN);
@@ -1625,7 +1602,6 @@ contract TractorHelpersTest is TractorTestHelper {
         sourceTokenIndices[2] = tractorHelpers.getTokenIndex(BEAN_WSTETH_WELL);
 
         // Create empty plan
-        LibSiloHelpers.WithdrawalPlan memory emptyPlan;
 
         // Get the first plan for a smaller amount
         LibSiloHelpers.WithdrawalPlan memory plan = siloHelpers.getWithdrawalPlan(
@@ -1722,14 +1698,8 @@ contract TractorHelpersTest is TractorTestHelper {
             }
         }
 
-        // Verify total available beans matches sum of individual plans
-        assertEq(
-            combinedPlan.totalAvailableBeans,
-            plan.totalAvailableBeans + newPlan.totalAvailableBeans,
-            "Total available beans should match sum of individual plans"
-        );
-
-        // Verify available beans for each source token matches the sum from both plans
+        // Verify available beans for each source token (Bean stays additive; LP is capped by aggregate Well quote)
+        uint256 expectedTotalAvailableBeans = 0;
         for (uint256 i = 0; i < 3; i++) {
             // Find the corresponding indices in the individual plans
             uint256 planIndex = 0;
@@ -1755,18 +1725,30 @@ contract TractorHelpersTest is TractorTestHelper {
                 }
             }
 
-            // Only sum available beans if we found the token in both plans
-            uint256 expectedSum = 0;
+            uint256 expectedAvailable = 0;
             if (foundInPlan1) {
-                expectedSum += plan.availableBeans[planIndex];
+                expectedAvailable += plan.availableBeans[planIndex];
             }
             if (foundInPlan2) {
-                expectedSum += newPlan.availableBeans[newPlanIndex];
+                expectedAvailable += newPlan.availableBeans[newPlanIndex];
+            }
+            if (combinedPlan.sourceTokens[i] != BEAN) {
+                uint256 totalTokenLp = 0;
+                for (uint256 j = 0; j < combinedPlan.amounts[i].length; j++) {
+                    totalTokenLp += combinedPlan.amounts[i][j];
+                }
+                expectedAvailable = Math.min(
+                    expectedAvailable,
+                    IWell(combinedPlan.sourceTokens[i]).getRemoveLiquidityOneTokenOut(
+                        totalTokenLp,
+                        IERC20(BEAN)
+                    )
+                );
             }
 
             assertEq(
                 combinedPlan.availableBeans[i],
-                expectedSum,
+                expectedAvailable,
                 string(
                     abi.encodePacked(
                         "Available beans mismatch for token ",
@@ -1774,10 +1756,22 @@ contract TractorHelpersTest is TractorTestHelper {
                     )
                 )
             );
+            expectedTotalAvailableBeans += expectedAvailable;
         }
+
+        // Verify total available beans matches sum of capped per-token available beans
+        assertEq(
+            combinedPlan.totalAvailableBeans,
+            expectedTotalAvailableBeans,
+            "Total available beans should match sum of capped per-token available beans"
+        );
     }
 
     function test_withdrawBeansWithWellSync() public {
+        assertWellWithdrawalCreditsFullProceeds(LibTransfer.To.EXTERNAL);
+    }
+
+    function assertWellWithdrawalCreditsFullProceeds(LibTransfer.To mode) internal {
         // Setup: Create deposits in both Bean and LP tokens
         uint256 beanAmount = 1000e6;
 
@@ -1835,11 +1829,16 @@ contract TractorHelpersTest is TractorTestHelper {
             withdrawAmount,
             sourceTokenIndices,
             MAX_GROWN_STALK_PER_BDV,
-            LibTransfer.To.EXTERNAL
+            mode
         );
 
         // Check bean balance before the withdrawal
-        uint256 farmerBeanBalanceBefore = IERC20(BEAN).balanceOf(farmers[0]);
+        uint256 farmerBeanBalanceBefore = mode == LibTransfer.To.INTERNAL
+            ? bs.getInternalBalance(farmers[0], BEAN)
+            : IERC20(BEAN).balanceOf(farmers[0]);
+        uint256 helperBalanceBefore = IERC20(BEAN).balanceOf(address(withdrawalBlueprint));
+        uint256 wellBalanceBefore = IERC20(BEAN).balanceOf(BEAN_ETH_WELL);
+        uint256 beanSupplyBefore = IERC20(BEAN).totalSupply();
 
         // Check specifically for the Transfer event from address(0) (minting) to Beanstalk during sync
         // We only care about the from and to addresses, not the exact value
@@ -1850,11 +1849,18 @@ contract TractorHelpersTest is TractorTestHelper {
         executeRequisition(farmers[0], req, address(bs));
 
         // Check bean balance after the withdrawal
-        uint256 farmerBeanBalanceAfter = IERC20(BEAN).balanceOf(farmers[0]);
-        uint256 amountWithdrawn = farmerBeanBalanceAfter - farmerBeanBalanceBefore;
-
-        // Verify withdrawal was successful
-        assertEq(amountWithdrawn, withdrawAmount, "Incorrect amount withdrawn");
+        uint256 farmerBeanBalanceAfter = mode == LibTransfer.To.INTERNAL
+            ? bs.getInternalBalance(farmers[0], BEAN)
+            : IERC20(BEAN).balanceOf(farmers[0]);
+        uint256 wellDelta = wellBalanceBefore - IERC20(BEAN).balanceOf(BEAN_ETH_WELL);
+        uint256 beanSupplyAfter = IERC20(BEAN).totalSupply();
+        uint256 burned = beanSupplyBefore > beanSupplyAfter
+            ? beanSupplyBefore - beanSupplyAfter
+            : 0;
+        uint256 farmerReceived = farmerBeanBalanceAfter - farmerBeanBalanceBefore;
+        assertGe(farmerReceived, withdrawAmount);
+        assertEq(farmerReceived + burned, wellDelta);
+        assertEq(IERC20(BEAN).balanceOf(address(withdrawalBlueprint)), helperBalanceBefore);
     }
 
     /**
@@ -1883,7 +1889,7 @@ contract TractorHelpersTest is TractorTestHelper {
     function test_forkSortDeposits() public {
         // Set up the fork and get test wallet and contract addresses with a newer block
         uint256 newBlockNumber = 29413000; // Newer block to test with
-        (address testWallet, address PINTO_DIAMOND, address PINTO) = setupForkTest(newBlockNumber);
+        (address testWallet, address PINTO_DIAMOND, ) = setupForkTest(newBlockNumber);
 
         // Deploy SiloHelpers specifically for this test
         SiloHelpers forkSiloHelpers = new SiloHelpers(
@@ -2061,11 +2067,8 @@ contract TractorHelpersTest is TractorTestHelper {
         filterParamsNormal.lowStalkDeposits = LibSiloHelpers.Mode.USE;
         filterParamsNormal.maxGrownStalkPerBdv = 500e16;
 
-        (
-            int96[] memory stemsNormal,
-            uint256[] memory amountsNormal,
-            uint256 availableNormal
-        ) = siloHelpers.getDepositStemsAndAmountsToWithdraw(
+        (int96[] memory stemsNormal, , uint256 availableNormal) = siloHelpers
+            .getDepositStemsAndAmountsToWithdraw(
                 farmers[0],
                 BEAN,
                 beanAmount * 2,
@@ -2080,11 +2083,8 @@ contract TractorHelpersTest is TractorTestHelper {
         filterParamsLowLast.lowGrownStalkPerBdv = 100e16;
         uint256 numDepositsToWithdraw = 2;
 
-        (
-            int96[] memory stemsLowLast,
-            uint256[] memory amountsLowLast,
-            uint256 availableLowLast
-        ) = siloHelpers.getDepositStemsAndAmountsToWithdraw(
+        (int96[] memory stemsLowLast, , uint256 availableLowLast) = siloHelpers
+            .getDepositStemsAndAmountsToWithdraw(
                 farmers[0],
                 BEAN,
                 beanAmount * numDepositsToWithdraw,
@@ -2133,7 +2133,7 @@ contract TractorHelpersTest is TractorTestHelper {
         filterParams.lowStalkDeposits = LibSiloHelpers.Mode.USE_LAST;
         filterParams.lowGrownStalkPerBdv = 1000e16; // High threshold - all deposits are low stalk
 
-        (int96[] memory stems, uint256[] memory amounts, uint256 availableAmount) = siloHelpers
+        (int96[] memory stems, , uint256 availableAmount) = siloHelpers
             .getDepositStemsAndAmountsToWithdraw(
                 farmers[0],
                 BEAN,
@@ -2183,7 +2183,7 @@ contract TractorHelpersTest is TractorTestHelper {
                 filterParams.lowStalkDeposits = LibSiloHelpers.Mode.OMIT;
             }
 
-            (int96[] memory stems, uint256[] memory amounts, uint256 availableAmount) = siloHelpers
+            (int96[] memory stems, uint256[] memory amounts, ) = siloHelpers
                 .getDepositStemsAndAmountsToWithdraw(
                     farmers[0],
                     BEAN,

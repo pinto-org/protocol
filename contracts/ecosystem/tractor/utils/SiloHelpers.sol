@@ -1,11 +1,14 @@
 // SPDX-License-Identifier: MIT
 pragma solidity ^0.8.20;
 
+import {SafeCast} from "@openzeppelin/contracts/utils/math/SafeCast.sol";
+
 import {IBeanstalk} from "contracts/interfaces/IBeanstalk.sol";
-import {LibBytes} from "contracts/libraries/LibBytes.sol";
-import {LibSiloHelpers} from "contracts/libraries/Silo/LibSiloHelpers.sol";
-import {LibTransfer} from "contracts/libraries/Token/LibTransfer.sol";
+import {LibSiloHelpers, ISiloHelpers} from "contracts/libraries/Silo/LibSiloHelpers.sol";
 import {Call, IWell, IERC20} from "contracts/interfaces/basin/IWell.sol";
+import {IBeanstalkWellFunction} from "contracts/interfaces/basin/IBeanstalkWellFunction.sol";
+import {IPintoFeeWell} from "contracts/interfaces/basin/IPintoFeeWell.sol";
+import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
 import {TractorHelpers} from "./TractorHelpers.sol";
 import {IPriceManipulation} from "contracts/interfaces/IPriceManipulation.sol";
 
@@ -14,7 +17,7 @@ import {IPriceManipulation} from "contracts/interfaces/IPriceManipulation.sol";
  * @author FordPinto, Frijo
  * @notice Helper contract for Silo operations related to sorting deposits and managing their order
  */
-contract SiloHelpers {
+contract SiloHelpers is ISiloHelpers {
     // Special token index values for withdrawal strategies
     uint8 public constant LOWEST_PRICE_STRATEGY = type(uint8).max;
     uint8 public constant LOWEST_SEED_STRATEGY = type(uint8).max - 1;
@@ -43,23 +46,14 @@ contract SiloHelpers {
         int96 minStem;
     }
 
-    struct WithdrawBeansLocalVars {
-        uint256 amountWithdrawn;
-        address sourceToken;
-        address nonBeanToken;
-        uint256 totalLPAmount;
-        uint256 i;
-        uint256 j;
-    }
-
     struct GetDepositStemsAndAmountsVars {
         uint256[] depositIds;
         int96 highestNonGerminatingStem;
         uint256 remainingBeansNeeded;
         uint256 currentIndex;
         uint256 availableAmount;
-        address token;
         int96 stem;
+        int96 growthStem;
         uint256 depositAmount;
         uint256 remainingAmount;
         uint256 amountFromDeposit;
@@ -67,6 +61,9 @@ contract SiloHelpers {
         uint256[] lowStalkAmounts;
         uint256 lowStalkCount;
     }
+
+    /// @notice The Deposits a publisher restricts their plans to, by token. Empty means all.
+    mapping(address => mapping(address => int96[])) public publisherStems;
 
     constructor(address _beanstalk, address _tractorHelpers, address _priceManipulation) {
         beanstalk = IBeanstalk(_beanstalk);
@@ -83,8 +80,6 @@ contract SiloHelpers {
     function sortDeposits(address account) external returns (address[] memory updatedTokens) {
         // Get all tokens the user has deposited
         address[] memory depositedTokens = getUserDepositedTokens(account);
-        if (depositedTokens.length == 0) return new address[](0);
-
         updatedTokens = new address[](depositedTokens.length);
 
         // Process each token
@@ -96,18 +91,11 @@ contract SiloHelpers {
             if (depositIds.length == 0) continue;
 
             // Sort deposits by stem in ascending order (required for updateSortedDepositIds)
-            for (uint256 j = 0; j < depositIds.length - 1; j++) {
-                for (uint256 k = 0; k < depositIds.length - j - 1; k++) {
-                    (, int96 stem1) = getAddressAndStem(depositIds[k]);
-                    (, int96 stem2) = getAddressAndStem(depositIds[k + 1]);
-
-                    if (stem1 > stem2) {
-                        // Swap deposit IDs
-                        uint256 temp = depositIds[k];
-                        depositIds[k] = depositIds[k + 1];
-                        depositIds[k + 1] = temp;
-                    }
-                }
+            int96[] memory stems = _sortedStems(depositIds);
+            for (uint256 j = 0; j < depositIds.length; j++) {
+                depositIds[j] =
+                    (depositIds[j] & ~uint256(type(uint96).max)) |
+                    uint256(uint96(stems[j]));
             }
 
             // Update the sorted list in Beanstalk
@@ -134,18 +122,8 @@ contract SiloHelpers {
             allWhitelistedTokens
         );
 
-        // Count how many tokens have deposits (bdv > 0)
-        uint256 depositedTokenCount = 0;
-        for (uint256 i = 0; i < mowStatuses.length; i++) {
-            if (mowStatuses[i].bdv > 0) {
-                depositedTokenCount++;
-            }
-        }
-
-        // Create array of the right size for deposited tokens
-        depositedTokens = new address[](depositedTokenCount);
-
-        // Fill the array with tokens that have deposits
+        // Fill the array with tokens that have deposits (bdv > 0)
+        depositedTokens = new address[](mowStatuses.length);
         uint256 index = 0;
         for (uint256 i = 0; i < mowStatuses.length; i++) {
             if (mowStatuses[i].bdv > 0) {
@@ -153,8 +131,9 @@ contract SiloHelpers {
                 index++;
             }
         }
-
-        return depositedTokens;
+        assembly {
+            mstore(depositedTokens, index)
+        }
     }
 
     /**
@@ -184,42 +163,25 @@ contract SiloHelpers {
         vars.remainingBeansNeeded = targetAmount;
 
         // Handle strategy cases when firsrt element is a strategy
-        if (tokenIndices[0] == LOWEST_PRICE_STRATEGY) {
-            // Use ascending price strategy
-            (tokenIndices, ) = tractorHelpers.getTokensAscendingPrice(filterParams.excludeBean);
-        } else if (tokenIndices[0] == LOWEST_SEED_STRATEGY) {
-            // Use ascending seeds strategy
+        if (tokenIndices[0] == LOWEST_SEED_STRATEGY) {
+            // Use ascending seeds strategy, which applies the seed difference itself
             (tokenIndices, ) = tractorHelpers.getTokensAscendingSeedsWithDifference(
                 filterParams.excludeBean,
                 filterParams.seedDifference
             );
-        } else if (filterParams.seedDifference != 0) {
-            // if the seed difference is not 0, we need to filter the tokens based on the seed difference
-
-            uint256 beanSeeds = beanstalk.getSeedsForToken(beanToken);
-            uint8[] memory filteredTokenIndices = new uint8[](tokenIndices.length);
-            uint8 index = 0;
-            for (uint256 i = 0; i < tokenIndices.length; i++) {
-                uint256 tokenSeeds = beanstalk.getSeedsForToken(
-                    vars.whitelistedTokens[tokenIndices[i]]
+        } else {
+            if (tokenIndices[0] == LOWEST_PRICE_STRATEGY) {
+                // Use ascending price strategy. The price ordering does not check seeds,
+                // so the seed difference filter below still applies to it.
+                (tokenIndices, ) = tractorHelpers.getTokensAscendingPrice(filterParams.excludeBean);
+            }
+            if (filterParams.seedDifference != 0) {
+                tokenIndices = filterBySeedDifference(
+                    tokenIndices,
+                    vars.whitelistedTokens,
+                    filterParams.seedDifference
                 );
-                if (
-                    tractorHelpers.checkForSeedDifference(
-                        tokenSeeds,
-                        beanSeeds,
-                        filterParams.seedDifference
-                    )
-                ) {
-                    filteredTokenIndices[index] = tokenIndices[i];
-                    index++;
-                }
             }
-            // if index is 0, then all tokens failed the seed difference check.
-            require(index > 0, "Convert Up Blueprint: Invalid Seed difference.");
-            assembly {
-                mstore(filteredTokenIndices, index)
-            }
-            tokenIndices = filteredTokenIndices;
         }
 
         vars.validSourceTokens = new address[](tokenIndices.length);
@@ -234,13 +196,14 @@ contract SiloHelpers {
             require(tokenIndices[i] < vars.whitelistedTokens.length, "Invalid token index");
 
             address sourceToken = vars.whitelistedTokens[tokenIndices[i]];
+            if (filterParams.excludeBean && sourceToken == beanToken) continue;
 
             int96 stemTip = beanstalk.stemTipForToken(sourceToken);
             // Calculate minimum stem tip from grown stalk for this token.
             // note: in previous version, `maxGrownStalkPerBdv` assumed that 1 BDV = 1e6.
             // This is not correct and should be noted if UIs uses previous blueprint functions.
-            filterParams.minStem = stemTip - int96(int256(filterParams.maxGrownStalkPerBdv));
-            filterParams.maxStem = stemTip - int96(int256(filterParams.lowGrownStalkPerBdv));
+            filterParams.minStem = _subStemClamped(stemTip, filterParams.maxGrownStalkPerBdv);
+            filterParams.maxStem = _subStemClamped(stemTip, filterParams.lowGrownStalkPerBdv);
 
             // If source is bean token, calculate direct withdrawal
             if (sourceToken == beanToken) {
@@ -270,13 +233,33 @@ contract SiloHelpers {
                 vars.totalAvailableBeans += vars.availableAmount;
                 vars.validSourceCount++;
             } else {
-                // For LP tokens, first check how many beans we could get
-                vars.lpNeeded = tractorHelpers.getLPTokensToWithdrawForBeans(
-                    vars.remainingBeansNeeded,
-                    sourceToken
-                );
+                // Skip empty LP sources immediately with zero Well calls.
+                if (
+                    beanstalk.getTokenDepositIdsForAccountPrefix(account, sourceToken, 1).length ==
+                    0
+                ) {
+                    continue;
+                }
 
-                // Get available LP tokens
+                // Fast path: invert target Beans first so getDepositStemsAndAmountsToWithdraw
+                // stops early once enough LP crates are gathered. Only fall back to capping at the
+                // Well's maximum settleable LP amount if the inverse reverts (e.g., target > Well Bean reserves).
+                uint256 lpTarget;
+                bool usedMaxSettleable;
+                try
+                    tractorHelpers.getLPTokensToWithdrawForBeans(
+                        vars.remainingBeansNeeded,
+                        sourceToken
+                    )
+                returns (uint256 lpNeeded) {
+                    if (lpNeeded == 0) continue;
+                    lpTarget = lpNeeded;
+                } catch {
+                    lpTarget = _maxSettleableLp(sourceToken);
+                    if (lpTarget == 0) continue;
+                    usedMaxSettleable = true;
+                }
+
                 (
                     vars.stems,
                     vars.amounts,
@@ -284,27 +267,34 @@ contract SiloHelpers {
                 ) = getDepositStemsAndAmountsToWithdraw(
                     account,
                     sourceToken,
-                    vars.lpNeeded,
+                    lpTarget,
                     filterParams,
                     excludingPlan
                 );
 
-                // Skip if no LP available from this source
+                // Skip if no eligible LP available from this source
                 if (vars.availableAmount == 0) continue;
 
-                uint256 beansAvailable;
-
-                // If not enough LP to fulfill the full amount, see how many beans we can get
-                if (vars.availableAmount < vars.lpNeeded) {
-                    // Calculate how many beans we can get from the available LP tokens
-                    beansAvailable = IWell(sourceToken).getRemoveLiquidityOneTokenOut(
-                        vars.availableAmount,
-                        IERC20(beanToken)
-                    );
-                } else {
-                    // If enough LP was available, it means there was enough to fulfill the full amount
-                    beansAvailable = vars.remainingBeansNeeded;
+                (bool quoteOk, uint256 quoted) = _quoteSettleableLpExit(
+                    sourceToken,
+                    vars.availableAmount
+                );
+                if (!quoteOk && !usedMaxSettleable) {
+                    uint256 maxLp = _maxSettleableLp(sourceToken);
+                    if (maxLp > 0 && maxLp < vars.availableAmount) {
+                        _trimStemsAndAmounts(vars.stems, vars.amounts, maxLp);
+                        vars.availableAmount = maxLp;
+                        (quoteOk, quoted) = _quoteSettleableLpExit(
+                            sourceToken,
+                            vars.availableAmount
+                        );
+                    }
                 }
+                if (!quoteOk) continue;
+
+                uint256 beansAvailable = quoted > vars.remainingBeansNeeded
+                    ? vars.remainingBeansNeeded
+                    : quoted;
 
                 vars.remainingBeansNeeded = vars.remainingBeansNeeded - beansAvailable;
 
@@ -339,6 +329,33 @@ contract SiloHelpers {
     }
 
     /**
+     * @notice Keeps only the token indices whose seeds satisfy `seedDifference` relative to Bean.
+     * @dev Reverts if no token passes, so a signed seed condition is never silently ignored.
+     */
+    function filterBySeedDifference(
+        uint8[] memory tokenIndices,
+        address[] memory whitelistedTokens,
+        int256 seedDifference
+    ) internal view returns (uint8[] memory filteredTokenIndices) {
+        uint256 beanSeeds = beanstalk.getSeedsForToken(beanToken);
+        filteredTokenIndices = new uint8[](tokenIndices.length);
+        uint256 index = 0;
+        for (uint256 i = 0; i < tokenIndices.length; i++) {
+            require(tokenIndices[i] < whitelistedTokens.length, "Invalid token index");
+            uint256 tokenSeeds = beanstalk.getSeedsForToken(whitelistedTokens[tokenIndices[i]]);
+            if (tractorHelpers.checkForSeedDifference(tokenSeeds, beanSeeds, seedDifference)) {
+                filteredTokenIndices[index] = tokenIndices[i];
+                index++;
+            }
+        }
+        // if index is 0, then all tokens failed the seed difference check.
+        require(index > 0, "Convert Up Blueprint: Invalid Seed difference.");
+        assembly {
+            mstore(filteredTokenIndices, index)
+        }
+    }
+
+    /**
      * @notice Returns a plan for withdrawing beans from multiple sources
      * @param account The account to withdraw from
      * @param tokenIndices Array of indices corresponding to whitelisted tokens to try as sources.
@@ -354,7 +371,7 @@ contract SiloHelpers {
         uint8[] memory tokenIndices,
         uint256 targetAmount,
         LibSiloHelpers.FilterParams memory filterParams
-    ) public view returns (LibSiloHelpers.WithdrawalPlan memory plan) {
+    ) public view override returns (LibSiloHelpers.WithdrawalPlan memory plan) {
         LibSiloHelpers.WithdrawalPlan memory emptyPlan;
         return
             getWithdrawalPlanExcludingPlan(
@@ -364,116 +381,6 @@ contract SiloHelpers {
                 filterParams,
                 emptyPlan
             );
-    }
-
-    /**
-     * @notice Withdraws beans from multiple sources in order until the target amount is fulfilled
-     * @param account The account to withdraw from
-     * @param tokenIndices Array of indices corresponding to whitelisted tokens to try as sources.
-     * Special cases when array length is 1:
-     * - If value is LOWEST_PRICE_STRATEGY (uint8.max): Use tokens in ascending price order
-     * - If value is LOWEST_SEED_STRATEGY (uint8.max - 1): Use tokens in ascending seed order
-     * @param targetAmount The total amount of beans to withdraw
-     * @param filterParams Contains minStem, excludeGerminatingDeposits, lowPriorityStemThreshold, excludeBean, and maxGrownStalkPerBdv
-     * @param slippageRatio The price slippage ratio for a lp token withdrawal, between the instantaneous price and the current price
-     * @param mode The transfer mode for sending tokens back to user
-     * @param plan The withdrawal plan to use, or null to generate one
-     * @return amountWithdrawn The total amount of beans withdrawn
-     */
-    function withdrawBeansFromSources(
-        address account,
-        uint8[] memory tokenIndices,
-        uint256 targetAmount,
-        LibSiloHelpers.FilterParams memory filterParams,
-        uint256 slippageRatio,
-        LibTransfer.To mode,
-        LibSiloHelpers.WithdrawalPlan memory plan
-    ) external payable returns (uint256) {
-        WithdrawBeansLocalVars memory vars;
-
-        // If passed in plan is empty, get one
-        if (plan.sourceTokens.length == 0) {
-            plan = getWithdrawalPlan(account, tokenIndices, targetAmount, filterParams);
-        }
-
-        vars.amountWithdrawn = 0;
-
-        // Execute withdrawal plan
-        for (vars.i = 0; vars.i < plan.sourceTokens.length; vars.i++) {
-            vars.sourceToken = plan.sourceTokens[vars.i];
-
-            // Skip Bean token for price manipulation check since it's not a Well
-            if (vars.sourceToken != beanToken) {
-                // Check for price manipulation in the Well
-                (vars.nonBeanToken, ) = IBeanstalk(beanstalk).getNonBeanTokenAndIndexFromWell(
-                    vars.sourceToken
-                );
-                require(
-                    priceManipulation.isValidSlippage(IWell(vars.sourceToken), slippageRatio),
-                    "Price manipulation detected"
-                );
-            }
-
-            // If source is bean token, withdraw directly
-            if (vars.sourceToken == beanToken) {
-                beanstalk.withdrawDeposits(
-                    vars.sourceToken,
-                    plan.stems[vars.i],
-                    plan.amounts[vars.i],
-                    mode
-                );
-                vars.amountWithdrawn += plan.availableBeans[vars.i];
-            } else {
-                // For LP tokens, first withdraw LP tokens to the user's internal balance
-                beanstalk.withdrawDeposits(
-                    vars.sourceToken,
-                    plan.stems[vars.i],
-                    plan.amounts[vars.i],
-                    LibTransfer.To.INTERNAL
-                );
-
-                // Calculate total amount of LP tokens to transfer
-                vars.totalLPAmount = 0;
-                for (vars.j = 0; vars.j < plan.amounts[vars.i].length; vars.j++) {
-                    vars.totalLPAmount += plan.amounts[vars.i][vars.j];
-                }
-
-                // Transfer LP tokens to this contract's external balance
-                beanstalk.transferInternalTokenFrom(
-                    IERC20(vars.sourceToken),
-                    account,
-                    address(this),
-                    vars.totalLPAmount, // Use the total sum of all amounts
-                    LibTransfer.To.EXTERNAL
-                );
-
-                // Then remove liquidity to get Beans
-                IERC20(vars.sourceToken).approve(vars.sourceToken, vars.totalLPAmount);
-                IWell(vars.sourceToken).removeLiquidityOneToken(
-                    vars.totalLPAmount,
-                    IERC20(beanToken),
-                    plan.availableBeans[vars.i],
-                    address(this),
-                    type(uint256).max
-                );
-
-                // Transfer from this contract's external balance to the user's internal/external balance depending on mode
-                if (mode == LibTransfer.To.INTERNAL) {
-                    // approve spending of Beans from this contract's external balance
-                    IERC20(beanToken).approve(address(beanstalk), plan.availableBeans[vars.i]);
-                    beanstalk.sendTokenToInternalBalance(
-                        beanToken,
-                        account,
-                        plan.availableBeans[vars.i]
-                    );
-                } else {
-                    IERC20(beanToken).transfer(account, plan.availableBeans[vars.i]);
-                }
-                vars.amountWithdrawn += plan.availableBeans[vars.i];
-            }
-        }
-
-        return vars.amountWithdrawn;
     }
 
     /**
@@ -529,8 +436,7 @@ contract SiloHelpers {
         returns (int96[] memory stems, uint256[] memory amounts, uint256 availableAmount)
     {
         GetDepositStemsAndAmountsVars memory vars;
-        vars.token = token;
-        vars.depositIds = beanstalk.getTokenDepositIdsForAccount(account, token);
+        vars.depositIds = _plannedDepositIds(account, token);
         if (vars.depositIds.length == 0) return (new int96[](0), new uint256[](0), 0);
 
         // Get the highest non-germinating stem for the token if needed
@@ -554,27 +460,42 @@ contract SiloHelpers {
         vars.currentIndex = 0;
         vars.availableAmount = 0;
 
-        // Process deposits in reverse order (highest stem to lowest)
-        for (uint256 i = vars.depositIds.length; i > 0; i--) {
-            (, vars.stem) = getAddressAndStem(vars.depositIds[i - 1]);
+        // Unpack stems and verify whether depositIds are already sorted ascending.
+        // If unsorted (e.g., after swap-and-pop removal), build a max-heap in O(N)
+        // and lazily pop highest stems first in O(log N) per deposit visited.
+        uint256 numDeposits = vars.depositIds.length;
+        (int96[] memory depositStems, bool isAscending) = _unpackStems(vars.depositIds);
 
-            // Skip deposit if:
-            // 1: stem is less than minStem (implying a high stalk deposit),
-            // 2: deposit is germinating and excludeGerminatingDeposits is true
+        // Process deposits in strict descending stem order (highest stem to lowest)
+        for (uint256 remaining = numDeposits; remaining > 0; remaining--) {
+            if (isAscending) {
+                vars.stem = depositStems[remaining - 1];
+            } else {
+                vars.stem = depositStems[0];
+                if (remaining > 1) {
+                    depositStems[0] = depositStems[remaining - 1];
+                    _siftDown(depositStems, 0, remaining - 1);
+                }
+            }
+
+            // Skip the deposit if it is germinating and excludeGerminatingDeposits is true. Check this
+            // first, as it needs no external call.
             if (
-                vars.stem < filterParams.minStem ||
-                (filterParams.excludeGerminatingDeposits &&
-                    vars.stem > vars.highestNonGerminatingStem)
+                filterParams.excludeGerminatingDeposits &&
+                vars.stem > vars.highestNonGerminatingStem
             ) {
                 continue;
             }
+            // Skip the deposit if its exact growth exceeds the requested limit.
+            vars.growthStem = _growthStem(account, token, vars.stem);
+            if (vars.growthStem < filterParams.minStem) continue;
 
-            (vars.depositAmount, ) = beanstalk.getDeposit(account, token, vars.stem);
+            vars.depositAmount = _depositAmount(account, token, vars.stem);
 
             // if the deposit is a low stalk deposit, check if we want to use the low stalk deposits last.
             if (
                 filterParams.lowStalkDeposits != LibSiloHelpers.Mode.USE &&
-                vars.stem > filterParams.maxStem
+                vars.growthStem > filterParams.maxStem
             ) {
                 // add the deposit to the low stalk deposits array if we want to use the low stalk deposits last.
                 if (filterParams.lowStalkDeposits == LibSiloHelpers.Mode.USE_LAST) {
@@ -712,8 +633,193 @@ contract SiloHelpers {
     }
 
     /**
+     * @notice Restricts the caller's withdrawal plans in `token` to the Deposits at `stems`.
+     * @dev A plan reads Deposits one by one. A publisher with very many Deposits can name the ones
+     * to use instead.
+     * Plans then find nothing once those are spent. Pass an empty array to use all Deposits again.
+     * @param stems The stems to use. Each stem must appear once.
+     */
+    function setPublisherStems(address token, int96[] calldata stems) external {
+        publisherStems[msg.sender][token] = stems;
+    }
+
+    function _plannedDepositIds(
+        address account,
+        address token
+    ) private view returns (uint256[] memory ids) {
+        int96[] memory stems = publisherStems[account][token];
+        if (stems.length == 0) return beanstalk.getTokenDepositIdsForAccount(account, token);
+        ids = new uint256[](stems.length);
+        for (uint256 i; i < stems.length; i++) ids[i] = uint256(uint96(stems[i]));
+    }
+
+    /// @dev Maturity stems can differ from historical Grown after Group Convert.
+    function _growthStem(address account, address token, int96 stem) private view returns (int96) {
+        (, uint256 bdv) = beanstalk.getDeposit(account, token, stem);
+        if (bdv == 0) return stem;
+        return
+            beanstalk.stemTipForToken(token) -
+            SafeCast.toInt96(
+                SafeCast.toInt256(beanstalk.grownStalkForDeposit(account, token, stem) / bdv)
+            );
+    }
+
+    function _depositAmount(
+        address account,
+        address token,
+        int96 stem
+    ) private view returns (uint256 amount) {
+        (amount, ) = beanstalk.getDeposit(account, token, stem);
+    }
+
+    function _subStemClamped(int96 stemTip, uint256 delta) private pure returns (int96) {
+        uint256 clampedDelta = delta > uint256(type(uint96).max)
+            ? uint256(type(uint96).max)
+            : delta;
+        int256 result = int256(stemTip) - int256(clampedDelta);
+        return result < type(int96).min ? type(int96).min : int96(result);
+    }
+
+    /// @dev The stems of `depositIds`, in ascending order or as a max-heap.
+    function _unpackStems(
+        uint256[] memory depositIds
+    ) private pure returns (int96[] memory stems, bool isAscending) {
+        uint256 length = depositIds.length;
+        stems = new int96[](length);
+        isAscending = true;
+        for (uint256 i; i < length; i++) {
+            stems[i] = int96(uint96(depositIds[i]));
+            if (i > 0 && stems[i - 1] > stems[i]) isAscending = false;
+        }
+        if (isAscending) return (stems, true);
+        for (uint256 i = length / 2; i > 0; i--) _siftDown(stems, i - 1, length);
+    }
+
+    /// @dev The stems of `depositIds` in ascending order. Uses a heap, so that the cost stays low for
+    /// accounts with many Deposits.
+    function _sortedStems(uint256[] memory depositIds) private pure returns (int96[] memory stems) {
+        bool isAscending;
+        (stems, isAscending) = _unpackStems(depositIds);
+        if (isAscending) return stems;
+        for (uint256 end = stems.length; end > 1; end--) {
+            (stems[0], stems[end - 1]) = (stems[end - 1], stems[0]);
+            _siftDown(stems, 0, end - 1);
+        }
+    }
+
+    function _siftDown(int96[] memory heap, uint256 start, uint256 size) private pure {
+        uint256 root = start;
+        while (true) {
+            uint256 left = (root << 1) + 1;
+            if (left >= size) break;
+            uint256 largest = root;
+            if (heap[left] > heap[largest]) {
+                largest = left;
+            }
+            uint256 right = left + 1;
+            if (right < size && heap[right] > heap[largest]) {
+                largest = right;
+            }
+            if (largest == root) break;
+            (heap[root], heap[largest]) = (heap[largest], heap[root]);
+            root = largest;
+        }
+    }
+
+    function _maxSettleableLp(address well) private view returns (uint256) {
+        uint256 totalSupply = IERC20(well).totalSupply();
+        if (totalSupply <= 1) return 0;
+
+        uint256[] memory reserves = IWell(well).getReserves();
+        uint256 beanIndex = beanstalk.getBeanIndex(IWell(well).tokens());
+        if (beanIndex >= reserves.length || reserves[beanIndex] <= 1) return 0;
+
+        Call memory wf = IWell(well).wellFunction();
+        try IBeanstalkWellFunction(wf.target).calcLpTokenSupply(reserves, wf.data) returns (
+            uint256 curveBefore
+        ) {
+            if (curveBefore == 0) return 0;
+            uint256[] memory floorReserves = new uint256[](reserves.length);
+            for (uint256 i = 0; i < reserves.length; i++) {
+                floorReserves[i] = reserves[i];
+            }
+            // Leave a small raw Pinto cushion so curve rounding and fee burn cannot zero reserves[0].
+            floorReserves[beanIndex] = reserves[beanIndex] > 4 ? 4 : 1;
+            try
+                IBeanstalkWellFunction(wf.target).calcLpTokenSupply(floorReserves, wf.data)
+            returns (uint256 curveAfter) {
+                if (curveAfter >= curveBefore) return 0;
+                uint256 maxLp = Math.mulDiv(totalSupply, curveBefore - curveAfter, curveBefore);
+                return maxLp >= totalSupply ? totalSupply - 1 : maxLp;
+            } catch {
+                return 0;
+            }
+        } catch {
+            return 0;
+        }
+    }
+
+    function _quoteSettleableLpExit(
+        address well,
+        uint256 lpAmount
+    ) private view returns (bool ok, uint256 quoted) {
+        uint256 totalSupply = IERC20(well).totalSupply();
+        if (totalSupply == 0 || lpAmount == 0 || lpAmount >= totalSupply) {
+            return (false, 0);
+        }
+
+        uint256[] memory reserves = IWell(well).getReserves();
+        uint256 beanIndex = beanstalk.getBeanIndex(IWell(well).tokens());
+        if (beanIndex >= reserves.length || reserves[beanIndex] <= 1) {
+            return (false, 0);
+        }
+
+        try IWell(well).getRemoveLiquidityOneTokenOut(lpAmount, IERC20(beanToken)) returns (
+            uint256 out
+        ) {
+            if (out == 0 || out >= reserves[beanIndex]) return (false, 0);
+            quoted = out;
+        } catch {
+            return (false, 0);
+        }
+
+        // On PintoFeeWell, settlement also burns the withheld fee in Pinto via _burnFeeToCurve,
+        // reducing reserves[0] by the gross pre-fee removal amount. Ensure reserves[0] stays > 0.
+        (bool feeOk, bytes memory feeData) = well.staticcall(
+            abi.encodeCall(IPintoFeeWell.getRemovePintoLiquidityFromProtocolOut, (lpAmount))
+        );
+        if (feeOk && feeData.length >= 32) {
+            uint256 grossOut = abi.decode(feeData, (uint256));
+            if (grossOut >= reserves[beanIndex]) return (false, 0);
+        }
+
+        return (true, quoted);
+    }
+
+    function _trimStemsAndAmounts(
+        int96[] memory stems,
+        uint256[] memory amounts,
+        uint256 targetLp
+    ) private pure {
+        uint256 remaining = targetLp;
+        uint256 count = 0;
+        while (count < amounts.length && remaining > 0) {
+            if (amounts[count] > remaining) {
+                amounts[count] = remaining;
+                remaining = 0;
+            } else {
+                remaining -= amounts[count];
+            }
+            count++;
+        }
+        assembly {
+            mstore(stems, count)
+            mstore(amounts, count)
+        }
+    }
+
+    /**
      * @notice Returns arrays of stems and amounts for all deposits, sorted by stem in descending order
-     * @dev This function could be made more gas efficient by using a more efficient sorting algorithm
      * @param account The address of the account that owns the deposits
      * @param token The token to get deposits for
      * @return stems Array of stems in descending order
@@ -726,33 +832,12 @@ contract SiloHelpers {
         uint256[] memory depositIds = beanstalk.getTokenDepositIdsForAccount(account, token);
         if (depositIds.length == 0) revert("No deposits");
 
-        // Initialize arrays with exact size since we know all deposits are valid
+        int96[] memory ascending = _sortedStems(depositIds);
         stems = new int96[](depositIds.length);
         amounts = new uint256[](depositIds.length);
-
-        // Collect all deposits
         for (uint256 i = 0; i < depositIds.length; i++) {
-            (, int96 stem) = getAddressAndStem(depositIds[i]);
-            (uint256 amount, ) = beanstalk.getDeposit(account, token, stem);
-            stems[i] = stem;
-            amounts[i] = amount;
-        }
-
-        // Sort deposits by stem in descending order using bubble sort
-        for (uint256 i = 0; i < depositIds.length - 1; i++) {
-            for (uint256 j = 0; j < depositIds.length - i - 1; j++) {
-                if (stems[j] < stems[j + 1]) {
-                    // Swap stems
-                    int96 tempStem = stems[j];
-                    stems[j] = stems[j + 1];
-                    stems[j + 1] = tempStem;
-
-                    // Swap corresponding amounts
-                    uint256 tempAmount = amounts[j];
-                    amounts[j] = amounts[j + 1];
-                    amounts[j + 1] = tempAmount;
-                }
-            }
+            stems[i] = ascending[depositIds.length - 1 - i];
+            amounts[i] = _depositAmount(account, token, stems[i]);
         }
     }
 
@@ -784,7 +869,10 @@ contract SiloHelpers {
      * @notice Wrapper function to call PriceManipulation.isValidSlippage.
      * @dev See {PriceManipulation.isValidSlippage} for more details.
      */
-    function isValidSlippage(address token, uint256 slippageRatio) external returns (bool) {
+    function isValidSlippage(
+        address token,
+        uint256 slippageRatio
+    ) external override returns (bool) {
         return priceManipulation.isValidSlippage(IWell(token), slippageRatio);
     }
 }

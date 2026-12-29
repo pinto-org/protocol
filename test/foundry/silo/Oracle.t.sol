@@ -445,9 +445,9 @@ contract OracleTest is TestHelper {
             );
             // as of block 267500000, USDC is worth 1000123 and bean is worth 446792 usdc
             // liquidity in the pool as of this block is the following:
-            assertEq(price.price, 0.446791e6, "bean price from usdc pool"); // $0.44
-            assertEq(price.liquidity, 58462.429841e6, "liquidity from usdc pool"); // $58k
-            assertEq(price.beanLiquidity, 41275.362236e6, "bean liquidity from usdc pool"); // $41k
+            assertEq(price.price, 0.446792e6, "bean price from usdc pool"); // $0.44
+            assertEq(price.liquidity, 58462.522223e6, "liquidity from usdc pool"); // $58k
+            assertEq(price.beanLiquidity, 41275.454618e6, "bean liquidity from usdc pool"); // $41k
             assertEq(price.nonBeanLiquidity, 17187.067605e6, "usdc liquidity from usdc pool"); // $17k
         }
 
@@ -476,8 +476,8 @@ contract OracleTest is TestHelper {
             for (uint256 i = 0; i < price.ps.length; i++) {
                 if (price.ps[i].pool == 0xBea00ee04D8289aEd04f92EA122a96dC76A91bd7) {
                     // verify liquidity in bean/usdc pool
-                    assertEq(price.ps[i].liquidity, 58462.429841e6);
-                    assertEq(price.ps[i].beanLiquidity, 41275.362236e6);
+                    assertEq(price.ps[i].liquidity, 58462.522223e6);
+                    assertEq(price.ps[i].beanLiquidity, 41275.454618e6);
                     assertEq(price.ps[i].nonBeanLiquidity, 17187.067605e6);
                 }
                 if (price.ps[i].pool == 0xBea00DDe4b34ACDcB1a30442bD2B39CA8Be1b09c) {
@@ -528,24 +528,24 @@ contract OracleTest is TestHelper {
             console.log(price.price);
             console.log(price.liquidity);
             console.logInt(price.deltaB);
-            assertEq(price.price, 0.446797e6, "bean price from price for wells"); // $0.44
-            assertEq(price.liquidity, 58483.398839e6, "bean liq from price for wells"); // $0.44
+            assertEq(price.price, 0.446798e6, "bean price from price for wells"); // $0.44
+            assertEq(price.liquidity, 58483.491221e6, "bean liq from price for wells"); // $0.44
             assertEq(price.deltaB, -43649902941, "deltaB from price for wells"); // $0.44
 
             // check individual well prices
             assertEq(
                 price.ps[0].price,
-                0.446791e6,
+                0.446792e6,
                 "bean price from usdc pool from price for wells"
             ); // $0.44
             assertEq(
                 price.ps[0].liquidity,
-                58462.429841e6,
+                58462.522223e6,
                 "liquidity from usdc pool from price for wells"
             );
             assertEq(
                 price.ps[0].beanLiquidity,
-                41275.362236e6,
+                41275.454618e6,
                 "beanLiquidity from usdc pool from price for wells"
             );
             assertEq(
