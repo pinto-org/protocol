@@ -3,7 +3,7 @@ on:
   pull_request:
     types: [opened, synchronize]
   push:
-    branches: [main]
+    branches: [master]
 
 env:
   FORKING_RPC: ${{ secrets.ANVIL_FORK_URL }}
